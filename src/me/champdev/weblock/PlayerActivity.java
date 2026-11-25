@@ -39,6 +39,7 @@ import androidx.media3.common.VideoSize;
 import androidx.media3.common.text.Cue;
 import androidx.media3.common.text.CueGroup;
 import androidx.media3.datasource.DataSource;
+import androidx.media3.datasource.DataSpec;
 import androidx.media3.datasource.DefaultHttpDataSource;
 import androidx.media3.datasource.ResolvingDataSource;
 import androidx.media3.exoplayer.DefaultRenderersFactory;
@@ -1115,15 +1116,26 @@ public class PlayerActivity extends Activity {
         } catch (Exception ignored) { }
         DefaultHttpDataSource.Factory http = new DefaultHttpDataSource.Factory().setUserAgent(ua).setAllowCrossProtocolRedirects(true)
             .setConnectTimeoutMs(15000).setReadTimeoutMs(30000).setDefaultRequestProperties(headers);
+        // Direct signed streams need the page headers on every playlist/segment request, not only as factory defaults
+        final Map<String, String> directHeaders = new HashMap<>(headers);
+        if (getIntent().hasExtra("forceMime")) {
+            directHeaders.put("Icy-MetaData", "1");
+            directHeaders.put("Accept", "*/*");
+            directHeaders.put("Accept-Language", "en-US,en;q=0.9");
+        }
         // The WebView's cookie for each request's own host, never one site's session sent to another
         DataSource.Factory web = new ResolvingDataSource.Factory(http, spec -> {
-            String cookie = CookieManager.getInstance().getCookie(spec.uri.toString());
-            return cookie == null || cookie.isEmpty() ? spec : spec.withAdditionalHeaders(Collections.singletonMap("Cookie", cookie));
+            DataSpec resolved = directHeaders.isEmpty() ? spec : spec.withAdditionalHeaders(directHeaders);
+            String cookie = getIntent().getBooleanExtra("noCookie", false) ? null
+                : CookieManager.getInstance().getCookie(spec.uri.toString());
+            return cookie == null || cookie.isEmpty() ? resolved : resolved.withAdditionalHeaders(Collections.singletonMap("Cookie", cookie));
         });
         DataSource.Factory data = new androidx.media3.datasource.DefaultDataSource.Factory(this, web);   // downloaded subtitles are local files
 
         // IPTV passes its own media type ("" = let ExoPlayer read it off the URL); pages hand over HLS, DASH or a live FLV
-        String mime = getIntent().hasExtra("mime") ? getIntent().getStringExtra("mime") : getIntent().getBooleanExtra("dash", false) ? MimeTypes.APPLICATION_MPD
+        String mime = getIntent().hasExtra("forceMime") ? getIntent().getStringExtra("forceMime")
+            : getIntent().hasExtra("mime") ? getIntent().getStringExtra("mime")
+            : getIntent().getBooleanExtra("dash", false) ? MimeTypes.APPLICATION_MPD
             : Sniffer.path(url).endsWith(".flv") ? MimeTypes.VIDEO_FLV : MimeTypes.APPLICATION_M3U8;
         MediaItem.Builder item = mediaItem = new MediaItem.Builder().setUri(url);
         if (!mime.isEmpty()) item.setMimeType(mime);
@@ -1171,7 +1183,7 @@ public class PlayerActivity extends Activity {
         // the Audio button (a dub the stream offers), else the device's; "Original" keeps whatever the stream marks as its default.
         // Quality: Auto stops at what this device plays smoothly (maxHeight); a quality picked by hand is not limited
         player.setTrackSelectionParameters(player.getTrackSelectionParameters().buildUpon().setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
-            .setPreferredAudioLanguages(audioLanguages()).setMaxVideoSize(Integer.MAX_VALUE, maxHeight(this)).build());
+            .setMaxVideoFrameRate(60).setPreferredAudioLanguages(audioLanguages()).setMaxVideoSize(Integer.MAX_VALUE, maxHeight(this)).build());
         player.addAnalyticsListener(stats);
         player.addListener(new Player.Listener() {
             @Override public void onPlaybackStateChanged(int s) {

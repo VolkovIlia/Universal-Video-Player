@@ -56,6 +56,7 @@ import androidx.webkit.WebViewFeature;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
+import org.json.JSONTokener;
 
 import java.io.ByteArrayInputStream;
 import java.io.File;
@@ -477,8 +478,10 @@ public class WebActivity extends Activity {
                 if (playAfterLoad) {
                     playAfterLoad = false;
                     step(App.t(R.string.web_step_play), sorry());
-                    // twice: single-page players set themselves up a few seconds after the load; never once a stream is found
-                    for (long at : new long[]{2500, 6000}) App.main.postDelayed(() -> { if (!sniffer.has() && !isFinishing()) v.evaluateJavascript("postMessage({fp:'play'},'*')", null); }, at);
+                    // single-page players draw their play control after ads/players load: keep nudging until a stream is found
+                    for (long at : new long[]{2500, 6000, 10000, 15000, 22000, 30000})
+                        App.main.postDelayed(() -> nudgePlay(v), at);
+                    for (long at : new long[]{1200, 4000, 8000}) App.main.postDelayed(WebActivity.this::handOffDeclaredMedia, at);
                 }
                 if (episodeAfterLoad != null && pendingPick == null) {   // on the show's page, not the search
                     int[] ep = episodeAfterLoad;
@@ -553,6 +556,96 @@ public class WebActivity extends Activity {
         scanGen++;
         web.evaluateJavascript(CHIP, null);   // a stream is here: the button stays until the player takes it, or for you to press
         web.evaluateJavascript("postMessage({fp:'servers',gen:" + scanGen + "},'*')", null);
+    }
+
+    /** A trusted tap in the page player plus the frame bridge's play message; stops once a stream is sniffed. */
+    void nudgePlay(WebView view) {
+        if (sniffer.has() || isFinishing() || view.getWidth() == 0 || view.getHeight() == 0) return;
+        view.evaluateJavascript("postMessage({fp:'play'},'*');", null);
+        long now = SystemClock.uptimeMillis();
+        float x = view.getWidth() / 2f, y = view.getHeight() * 0.46f;
+        android.view.MotionEvent down = android.view.MotionEvent.obtain(
+            now, now, android.view.MotionEvent.ACTION_DOWN, x, y, 0);
+        android.view.MotionEvent up = android.view.MotionEvent.obtain(
+            now, now + 40, android.view.MotionEvent.ACTION_UP, x, y, 0);
+        view.dispatchTouchEvent(down);
+        view.dispatchTouchEvent(up);
+        down.recycle();
+        up.recycle();
+    }
+
+    static final String DECLARED_MEDIA = "(function(){try{var defs=[];" +
+        "Object.keys(window).forEach(function(k){if(k.indexOf('flashvars_')===0&&window[k]&&" +
+        "Array.isArray(window[k].mediaDefinitions))defs=defs.concat(window[k].mediaDefinitions);});" +
+        "var score=function(d){var u=d&&(d.videoUrl||d.url);if(!u||d.remote)return -1;" +
+        "var f=String(d.format||'').toLowerCase();" +
+        "if(/\\.m3u8(\\?|$)/i.test(u)||f==='hls')return 3;if(/\\.mpd(\\?|$)/i.test(u))return 2;" +
+        "if(f==='mp4'||/\\.mp4(\\?|$)/i.test(u))return 1;return 0;};" +
+        "var ranked=defs.filter(function(d){return score(d)>0;});" +
+        "ranked.sort(function(a,b){var diff=score(b)-score(a);if(diff)return diff;" +
+        "return Math.abs((+a.height||1080)-720)-Math.abs((+b.height||1080)-720);});" +
+        "for(var i=0;i<ranked.length;i++){if(score(ranked[i])>0){var u=ranked[i].videoUrl||ranked[i].url;" +
+        "var f=String(ranked[i].format||'').toLowerCase();var mime=f==='hls'?'application/x-mpegURL':" +
+        "/\\.mpd(\\?|$)/i.test(u)?'application/dash+xml':'video/mp4';" +
+        "return JSON.stringify({url:new URL(u,location.href).href,dash:/\\.mpd(\\?|$)/i.test(u),mime:mime});}}" +
+        "var s=document.querySelector('video source[src],video[src],meta[property=\"og:video:secure_url\"]," +
+        "meta[property=\"og:video:url\"]');var u=s&&(s.src||s.content||s.getAttribute('src'));" +
+        "if(u&&/^https?:/i.test(new URL(u,location.href).href)){var declared=s.getAttribute&&s.getAttribute('type')||'';" +
+        "var mime=declared||(/\\.m3u8(\\?|$)/i.test(u)?'application/x-mpegURL':/\\.mpd(\\?|$)/i.test(u)?" +
+        "'application/dash+xml':'video/mp4');return JSON.stringify({url:new URL(u,location.href).href," +
+        "dash:/\\.mpd(\\?|$)/i.test(u),mime:mime});}" +
+        "var links=document.querySelectorAll('.extlink[href],a[href*=\"streamcash.to/\"]," +
+        "a[href*=\"vidara.\"],a[href*=\"lulustream.com/\"],a[href*=\"doodstream.\"],a[href*=\"playmogo.com/\"]');" +
+        "for(var n=0;n<links.length;n++){var href=links[n].href;" +
+        "if(/^https?:/i.test(href)&&new URL(href).hostname!==location.hostname)" +
+        "return JSON.stringify({url:null,external:href});}return JSON.stringify({url:null});" +
+        "}catch(e){return JSON.stringify({url:null,error:String(e)});}})()";
+
+    private boolean directStarted, autoFollowed;
+
+    /** Pornhub and similar pages declare their HLS/MP4 URL before any play gesture. */
+    void handOffDeclaredMedia() {
+        if (directStarted || sniffer.has() || isFinishing() || !resumed
+            || !App.prefs.getBoolean("native", true) || PlayerActivity.current != null) return;
+        web.evaluateJavascript(DECLARED_MEDIA, raw -> {
+            if (directStarted || isFinishing() || !App.prefs.getBoolean("native", true)) return;
+            String text = null;
+            try {
+                Object value = new JSONTokener(String.valueOf(raw)).nextValue();
+                text = value instanceof String ? (String) value
+                    : value instanceof JSONObject ? value.toString() : null;
+                if (text == null) return;
+                JSONObject json = new JSONObject(text);
+                String url = json.optString("url", "");
+                if (url.isEmpty()) {
+                    String external = json.optString("external", "");
+                    if (!autoFollowed && external.matches("(?i)^https?://.+")) {
+                        autoFollowed = true;
+                        playAfterLoad = true;
+                        step(App.t(R.string.web_step_loading), null);
+                        web.loadUrl(external);
+                    }
+                    return;
+                }
+                if (!url.matches("(?i)^https?://.+")) return;
+                directStarted = true;
+                sniffer.fresh();
+                HashMap<String, String> headers = new HashMap<>();
+                headers.put("User-Agent", web.getSettings().getUserAgentString());
+                headers.put("Icy-MetaData", "1");   // Pornhub CDN returns 410 without the player metadata header
+                String ref = web.getUrl();
+                if (ref != null) {
+                    headers.put("Referer", ref);
+                    String pageOrigin = originOf(ref);
+                    if (pageOrigin != null && !pageOrigin.equals(originOf(url))) headers.put("Origin", pageOrigin);
+                }
+                step("done", App.t(R.string.web_step_done), sorry());
+                startActivityForResult(PlayerActivity.open(this, url, json.optBoolean("dash"), headers,
+                    sniffer.subtitles(), String.valueOf(web.getTitle())).putExtra("siteUrl", siteUrl)
+                    .putExtra("pageUrl", web.getUrl()).putExtra("noCookie", true)
+                    .putExtra("forceMime", json.optString("mime", "")), REQ_PLAY);
+            } catch (Exception ignored) { }
+        });
     }
 
     // Hand the stream over, but let the server scan finish first (it needs the page awake; the player pauses it), at most 3 s (a Servers menu takes a second to open)

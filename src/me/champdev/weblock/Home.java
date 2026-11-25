@@ -430,6 +430,13 @@ public class Home extends Activity {
         col.addView(heroBox);
         if (!Update.available().isEmpty()) col.addView(updateLine(Update.available()));
 
+        col.addView(heading(App.t(R.string.home_channels)));
+        LinearLayout channelRow = row();
+        View addSite = addCard();
+        channelRow.addView(addSite);
+        if (firstCard == null) firstCard = addSite;
+        for (String url : ChannelSites.recent()) channelRow.addView(channelCard(url));
+
         List<History.Entry> history = History.list();
         if (!history.isEmpty()) {
             col.addView(heading(App.t(R.string.home_continue_watching)));
@@ -2677,7 +2684,7 @@ public class Home extends Activity {
 
     /** What tapping a site card does; the title page overrides it to search for the title there. */
     void openSite(Sites.Site s) {
-        startActivity(WebActivity.open(this, s.name, s.url, s.url));
+        startActivity(new Intent(this, ChannelActivity.class).putExtra("site", s.url));
     }
 
     /** True for the site card that is the title page's current pick (it gets an outline). */
@@ -2719,6 +2726,23 @@ public class Home extends Activity {
         card.setBackground(rounded(CARD_HI, dp(14)));
         focusable(card, dp(14));
         card.setOnClickListener(v -> addSiteDialog());
+        if (firstCard == null) firstCard = card;
+        return card;
+    }
+
+    /** A site the channel screen has already opened; one tap opens its catalog again. */
+    View channelCard(String url) {
+        String label = url.replaceFirst("^https?://(www\\.)?", "").replaceAll("/$", "");
+        TextView card = text(label, sp(16, 14), TEXT, true);
+        card.setGravity(Gravity.CENTER);
+        card.setSingleLine(true);
+        card.setEllipsize(TextUtils.TruncateAt.MIDDLE);
+        card.setPadding(dp(8), 0, dp(8), 0);
+        card.setLayoutParams(cardParams(cardW, cardH));
+        card.setBackground(rounded(CARD, dp(14)));
+        focusable(card, dp(14));
+        card.setOnClickListener(v -> startActivity(new Intent(this, ChannelActivity.class).putExtra("site", url)));
+        if (firstCard == null) firstCard = card;
         return card;
     }
 
@@ -2753,15 +2777,7 @@ public class Home extends Activity {
     }
 
     void addSiteDialog() {
-        EditText in = WebActivity.field(this, "https://example.com", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
-        new AlertDialog.Builder(this).setTitle(App.t(R.string.home_add_site)).setView(WebActivity.box(this, in))
-            .setPositiveButton(App.t(R.string.home_add), (d, w) -> {
-                if (in.getText().toString().trim().isEmpty()) return;
-                Sites.addCustom(in.getText().toString());
-                build();
-            })
-            .setNegativeButton(android.R.string.cancel, null)
-            .show();
+        startActivity(new Intent(this, ChannelActivity.class).putExtra("add", true));
     }
 
     LinearLayout.LayoutParams cardParams(int w, int h) {

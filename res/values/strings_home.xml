@@ -170,8 +170,9 @@
     <string name="home_version_available">%1$s available</string>
     <string name="home_check_at_start">Check automatically</string>
     <string name="home_check_at_start_help">Looks for an update every hour and at every boot.</string>
+    <string name="home_channels">Channels</string>
     <string name="home_add_site">Add a site</string>
-    <string name="home_add_site_help">Any streaming site by its address. It goes to Favorites on Home.</string>
+    <string name="home_add_site_help">Any streaming site by its address. It opens as a channel.</string>
     <string name="home_about_tv">"AnantPlay %1$s  ·  TV build\nSites and channels from the sources you add. Titles and posters from Cinemeta."</string>
     <string name="home_about_phone">"AnantPlay %1$s  ·  phone build\nSites and channels from the sources you add. Titles and posters from Cinemeta."</string>
     <string name="home_getting_code">Getting a code…</string>
