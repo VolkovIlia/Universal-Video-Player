@@ -54,13 +54,30 @@ final class ChannelPager {
             end.setPadding(0, dp(activity, 22), 0, dp(activity, 12));
             return end;
         }
-        if (hasMore) {
-            TextView more = text(activity, "Прокрутите вниз, чтобы загрузить ещё", 13);
-            more.setGravity(Gravity.CENTER);
-            more.setPadding(0, dp(activity, 18), 0, dp(activity, 10));
-            return more;
-        }
+        if (hasMore) return more(activity, retry);
         return new View(activity);
+    }
+
+    private static View more(Activity activity, Runnable retry) {
+        TextView more = text(activity, "Загрузить ещё", 13);
+        more.setGravity(Gravity.CENTER);
+        more.setPadding(0, dp(activity, 18), 0, dp(activity, 10));
+        more.setFocusable(true);
+        more.setClickable(true);
+        more.setOnFocusChangeListener((v, focused) -> {
+            more.setTextColor(focused ? Home.TEXT : Home.MUTED);
+            if (focused) retry.run();
+        });
+        more.setOnClickListener(v -> retry.run());
+        return more;
+    }
+
+    static void prefetch(android.widget.ScrollView scroller, boolean allowed, Runnable load) {
+        if (!allowed || scroller.getHeight() <= 0) return;
+        View child = scroller.getChildAt(0);
+        if (child == null) return;
+        int remaining = child.getBottom() - scroller.getScrollY() - scroller.getHeight();
+        if (remaining < scroller.getHeight() * 2) load.run();
     }
 
     private static TextView text(Activity activity, String value, float size) {

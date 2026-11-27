@@ -205,5 +205,65 @@ const pageFallbackItem = () => {
         durationSeconds: duration, kind: kindFor([], title), fieldSources: sources,
         evidence: ogEvidence(pageUrl, poster, duration, videoUrl)});
 };
-Object.assign(core, {microdataItems, jsonLdItems, pageFallbackItem});
+// Posters: a declared video image first, then the visually best picture in the card (a logo never beats a poster).
+const BACKGROUND_URL = new RegExp("url\\((['\"]?)([^'\")]+)\\1\\)", "i");
+const posterFor = (card) => {
+    const candidates = [];
+    const add = (value, score, source) => {
+        const text = String(value || '');
+        const match = BACKGROUND_URL.exec(text);
+        if (!match && /(?:^|[,(]\s*)(?:-[a-z]+-)?(?:linear|radial|conic)-gradient\(/i.test(text)) return;
+        const url = imageUrl(match ? match[2] : text);
+        if (url && !/(?:^|[/_.-])(blank|placeholder|spacer|transparent|pixel|loading|1x1|2x2|none|noimage|no-image|empty)(?:[/_.-]|$)/i.test(url))
+            candidates.push({url, score, source: source || 'STRUCTURAL'});
+    };
+    card.querySelectorAll('video[poster]').forEach((video, index) => {
+        if (index < 4) add(video.getAttribute('poster'), 1000000000000, 'MEDIA');
+    });
+    card.querySelectorAll('picture source[srcset]').forEach((source, index) => {
+        if (index < 4) add(source.getAttribute('srcset'), 1000000000, 'STRUCTURAL');
+    });
+    const images = card.querySelectorAll('img');
+    for (let index = 0; index < images.length && index < 8; index++) {
+        const image = images[index];
+        const width = +image.naturalWidth || +image.getAttribute('width') || 0;
+        const height = +image.naturalHeight || +image.getAttribute('height') || 0;
+        const words = String(image.className || '') + ' ' + String(image.id || '') + ' ' + String(image.alt || '');
+        let score = width && height ? width * height : 1;
+        if (/poster|cover|thumb|art|image|photo/i.test(words)) score *= 3;
+        if (/logo|icon|avatar|sprite|placeholder|badge|emoji/i.test(words)) score /= 8;
+        if (width && height && (width < 64 || height < 64)) score /= 8;
+        const values = [image.getAttribute('data-srcset'), image.getAttribute('srcset'),
+            image.currentSrc, image.getAttribute('data-src'), image.getAttribute('data-original'),
+            image.getAttribute('data-lazy-src'), image.getAttribute('data-echo'), image.getAttribute('data-image'),
+            image.getAttribute('data-img'), image.getAttribute('data-thumb'), image.getAttribute('src')];
+        for (let value = 0; value < values.length; value++) {
+            if (value < 6) continue; // handled below together with its image weight
+            add(values[value], score, value >= 6 ? 'MEDIA' : 'STRUCTURAL');
+        }
+        // A lazy source wins within one image, while the image's own size decides between pictures.
+        add(values[0], score + 30, 'STRUCTURAL');
+        add(values[1], score + 29, 'STRUCTURAL');
+        add(values[2], score + 28, 'MEDIA');
+        add(values[3], score + 27, 'MEDIA');
+        add(values[4], score + 26, 'MEDIA');
+        add(values[5], score + 25, 'MEDIA');
+    }
+    card.querySelectorAll('[data-poster],[data-bg],[data-background],[data-background-image],[data-thumb]').forEach((node, index) => {
+        if (index >= 8) return;
+        add(node.getAttribute('data-poster') || node.getAttribute('data-bg') || node.getAttribute('data-background')
+            || node.getAttribute('data-background-image') || node.getAttribute('data-thumb'), 10);
+    });
+    const nodes = [card].concat(Array.prototype.slice.call(card.querySelectorAll('figure,div,span')).slice(0, 8));
+    for (let index = 0; index < nodes.length; index++) {
+        let style = null;
+        try { style = window.getComputedStyle(nodes[index]); } catch (e) { style = null; }
+        if (style && style.backgroundImage) add(style.backgroundImage, 1);
+    }
+    if (!candidates.length) return null;
+    candidates.sort((left, right) => right.score - left.score);
+    return {url: candidates[0].url, source: candidates[0].source};
+};
+
+Object.assign(core, {microdataItems, jsonLdItems, pageFallbackItem, posterFor});
 }

@@ -3,14 +3,16 @@ const LIMITS = {maxElements: 5000, maxDepth: 32, maxGroups: 200, budgetMs: 500,
     maxItems: 300, maxPriorityAnchors: 200, maxJsonLdScripts: 40, maxJsonLdChars: 524288, maxText: 300};
 const AD_PATH = /(^|\/)(ad|ads|advert|adverts|banner|banners|promo|promos|sponsor|sponsored|partner|partners|out|click|redirect)(\/|$)/i;
 const NAV_PATH = /(^|\/)(article|articles|news|posts?|about|contact|privacy|terms|login|signin|sign-in|register|account|help|faq|search|searches|keywords?)(\/|$)/i;
-const VIDEO_PATH = /(^|\/)(watch|w|video|videos|videok|play|player|movie|movies|film|films|serial|serials|series|episode|episodes|ep|media|vod|post)(\/|$)/i;
+const VIDEO_PATH = /(^|\/)(watch|w|video|videos|videok|play|player|movie|movies|film|films|serial|serials|series|episode|episodes|ep|media|vod|post|releases?|titles?)(\/|$)/i;
 const PAGE_LINK = /(^|\/)page\d+(\/|$)|\?(.*&)?page=/i;
 const POST_ID_PATH = /^\/post\/[0-9a-f]{8,}\/?$/i;
+const CATALOG_PATH = /(^|\/)(categor(y|ies)|genres?|tags?|collections?|channels?|models?|pornstars?|studios?|search|browse|catalog|profiles?|users?|people|playlists?|lists?)(\/|$)/i;
+const VIDEO_DETAIL_PATH = /\/watch\/|\/view_video|\.(?:mp4|m3u8|mpd)$/i;
 const SOCIAL_HOST = /(^|\.)(facebook|twitter|x|instagram|telegram|tiktok|vk|whatsapp|pinterest|linkedin|reddit|threads|youtube)\./i;
-const NAV_TEXT = /^(about|contact|privacy|terms|login|sign in|register|help|faq|о проекте|контакты|вход|регистрация)$/i;
+const NAV_TEXT = /^(about|contact|privacy|terms|login|sign in|register|help|faq|о проекте|контакты|вход|регистрация|back(?:\s+to)?\s+home(?:\s+page)?|go\s+back|return(?:\s+to)?\s+home(?:\s+page)?|home\s+page|назад|главная|на\s+главную|вернуться(?:\s+на\s+главную)?)$/i;
+const ACTION_TEXT = /^(?:show|see|view|load|watch)\s+(?:all|more)\b|^(?:показать|загрузить|смотреть)\s+все\b|^\d{1,3}\s*[\/:]\s*\d{1,3}$|^\d+\.\d+$|[?&](?:do|action|cmd)=(?:login|logout|register|signin|signup|recover|password)(?:[=&]|$)/i;
 const TITLE_PLACEHOLDER = /^(?:thum?b(?:nail)?|image|photo|poster|preview|video|watch|play|new|hot|hd|4k|full|смотреть|превью|фото)$/i;
 const SKIP_TAGS = {SCRIPT: 1, STYLE: 1, NOSCRIPT: 1, TEMPLATE: 1, HEAD: 1, META: 1, LINK: 1};
-const BACKGROUND_URL = new RegExp("url\\((['\"]?)([^'\")]+)\\1\\)", "i");
 const clock = () => { try { return performance.now(); } catch (e) { return Date.now(); } };
 const readOptions = (raw) => {
     let supplied = {};
@@ -45,6 +47,8 @@ const shape = (url) => url.pathname.split('/').filter(Boolean).map((part) =>
     /^\d+$/.test(part) || /^[0-9a-f-]{12,}$/i.test(part) ? '*' : part).slice(0, 4).join('/');
 const videoLike = (url) => !!url && (VIDEO_PATH.test(url.pathname) || POST_ID_PATH.test(url.pathname) ||
     /\.(m3u8|mp4|webm|mpd)$/i.test(url.pathname) || /[?&](v|video|watch|viewkey)=/i.test(url.search));
+const catalogLike = (url) => !!url && !VIDEO_DETAIL_PATH.test(url.pathname) &&
+    (CATALOG_PATH.test(url.pathname) || /[?&](search|q|tag|tags|genre|category|model|studio)=/i.test(url.search));
 const textOf = (element, max) => {
     if (!element) return '';
     const raw = element.getAttribute && (element.getAttribute('aria-label') || element.getAttribute('title')) ||
@@ -68,6 +72,21 @@ const displayed = (element) => {
     try { style = window.getComputedStyle(element); } catch (e) { style = null; }
     return !(style && (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0'));
 };
+const srcsetUrl = (value) => {
+    const parts = String(value).split(',');
+    if (!parts.some((part) => /^\s*\S+\s+\d+(?:\.\d+)?[wx]\s*$/i.test(part))) return String(value).trim();
+    let best = null;
+    let score = -1;
+    parts.forEach((part) => {
+        const fields = part.trim().split(/\s+/);
+        const descriptor = fields[1] || '';
+        let next = 1;
+        if (/^\d+(?:\.\d+)?w$/i.test(descriptor)) next = parseFloat(descriptor);
+        else if (/^\d+(?:\.\d+)?x$/i.test(descriptor)) next = parseFloat(descriptor) * 1000;
+        if (fields[0] && next > score) { best = fields[0]; score = next; }
+    });
+    return best;
+};
 const imageUrl = (value) => {
     if (Array.isArray(value)) {
         for (let index = 0; index < value.length; index++) {
@@ -80,7 +99,7 @@ const imageUrl = (value) => {
     if (typeof value !== 'string') return null;
     const trimmed = value.trim();
     if (!trimmed || /^data:/i.test(trimmed)) return null;
-    return resolve(trimmed.split(',')[0].trim().split(/\s+/)[0]);
+    return resolve(srcsetUrl(trimmed));
 };
 const walk = (root, options, visit) => {
     const started = clock();
@@ -130,11 +149,51 @@ const locator = (element, pageUrl) => {
     if (sig) candidates.push({structuralSignature: sig});
     return candidates.length ? {candidates} : null;
 };
-// A card is the largest ancestor that still points at this page and contains no
-// link to a different video. Author/tag/service links do not split a card.
+const sameHost = (hostname) => {
+    const left = String(hostname || '').toLowerCase().replace(/^www\./, '');
+    const right = String(location.hostname || '').toLowerCase().replace(/^www\./, '');
+    if (!left || !right) return false;
+    return left === right || (left.split('.').length > 1 && right.split('.').length > 1 &&
+        (left.endsWith('.' + right) || right.endsWith('.' + left)));
+};
+const linkable = (anchor) => {
+    const href = anchor.getAttribute('href') || '';
+    if (!href || href.charAt(0) === '#') return null;
+    const url = canonical(anchor.href);
+    if (!url) return null;
+    try {
+        const parsed = new URL(url);
+        return sameHost(parsed.hostname) ? {url, parsed} : null;
+    } catch (e) { return null; }
+};
+// A grid is a parent whose direct children repeat one structure and point at different pages.
+const repeatedSiblings = (parent) => {
+    const families = {};
+    const children = parent.children;
+    for (let index = 0; index < children.length && index < 80; index++) {
+        const child = children[index];
+        if (child.tagName === 'SCRIPT' || child.tagName === 'STYLE') continue;
+        let links = null;
+        try { links = child.matches('a[href]') ? [child] : child.querySelectorAll('a[href]'); }
+        catch (e) { links = null; }
+        if (!links || !links.length) continue;
+        const urls = {};
+        for (let link = 0; link < links.length && link < 12; link++) {
+            const found = linkable(links[link]);
+            if (found) urls[found.url] = true;
+        }
+        const keys = Object.keys(urls);
+        if (!keys.length) continue;
+        const family = signature(child) || child.tagName;
+        if (!families[family]) families[family] = {pages: {}, count: 0};
+        families[family].count++;
+        keys.forEach((url) => { families[family].pages[url] = true; });
+    }
+    return Object.keys(families).some((family) =>
+        families[family].count >= 2 && Object.keys(families[family].pages).length >= 2);
+};
+// A card is the largest ancestor that still points at this page and is not a repeated grid.
 const container = (anchor) => {
-    const blogPost = closest(anchor, '.post_el_small,.post_el_wrap,.post_el');
-    if (blogPost) return blogPost;
     const url = canonical(anchor.href);
     if (!url) return anchor;
     let best = anchor;
@@ -143,7 +202,8 @@ const container = (anchor) => {
         const parent = node.parentElement;
         const tag = parent.tagName;
         if (tag === 'BODY' || tag === 'MAIN' || tag === 'HTML' || tag === 'NAV' ||
-            tag === 'HEADER' || tag === 'FOOTER' || tag === 'ASIDE') break;
+            tag === 'HEADER' || tag === 'FOOTER' || tag === 'ASIDE' || repeatedSiblings(parent) ||
+            parent.querySelectorAll('h1,h2,h3,h4').length > 1) break;
         const links = parent.querySelectorAll('a[href]');
         let same = 0;
         let otherVideo = 0;
@@ -158,37 +218,14 @@ const container = (anchor) => {
     }
     return best;
 };
-const posterFor = (card) => {
-    const images = card.querySelectorAll('img');
-    for (let index = 0; index < images.length && index < 6; index++) {
-        const image = images[index];
-        const values = [image.currentSrc, image.getAttribute('data-src'), image.getAttribute('data-original'),
-            image.getAttribute('data-lazy-src'), image.getAttribute('src'), image.getAttribute('srcset'),
-            image.getAttribute('data-srcset')];
-        for (let value = 0; value < values.length; value++) {
-            const url = imageUrl(values[value]);
-            if (url) return {url, source: (value < 4 ? 'MEDIA' : 'STRUCTURAL')};
-        }
-    }
-    const nodes = [card].concat(Array.prototype.slice.call(card.querySelectorAll('figure,div,span')).slice(0, 8));
-    for (let index = 0; index < nodes.length; index++) {
-        let style = null;
-        try { style = window.getComputedStyle(nodes[index]); } catch (e) { style = null; }
-        const match = style && style.backgroundImage ? BACKGROUND_URL.exec(style.backgroundImage) : null;
-        if (match) {
-            const background = imageUrl(match[2]);
-            if (background) return {url: background, source: 'STRUCTURAL'};
-        }
-    }
-    return null;
-};
 const visibleTitle = (value) => String(value || '')
     .replace(/^\d{1,2}:\d{2}(?::\d{2})?\s+/, '')
     .replace(/^(?:watch|play)\s+(?:video|movie)\s*[:\-–—]?\s+/i, '')
     .replace(/\${2,}\s*/g, '')
     .replace(/\s+#\s*$/g, '')
     .replace(/\s*(?:https?:\/\/|www\.|ouo\.io\/|t\.me\/)\S.*$/i, '')
-    .replace(/\s+(?:Want more\?|FULL HD|WATCH IN HD|More scenes|FOLLOW ME ON|Copy link).*$/i, '')
+    .replace(/\s*(?:Want more\?|FULL HD|WATCH IN HD|More scenes|FOLLOW ME ON|Copy link).*$/i, '')
+    .replace(/,\s*(?:страница релиза|страница|page|details|link)\s*$/i, '')
     .replace(/\s+\d[\d.,]*\s*views?\b.*$/i, '')
     .replace(/\s+\d+\s+(?:hours?|days?|minutes?|weeks?|months?|years?|órája|napja|perce|hete|hónapja|éve)\b.*$/i, '')
     .replace(/^[\s•·\-–—]+|[\s•·\-–—]+$/g, '')
@@ -206,35 +243,35 @@ const usableTitle = (value, max) => {
         /watch later|not interested|undo|add to|смотреть позже|буду смотреть|поделиться/i.test(title)) return null;
     return title;
 };
-const regionTitle = (card) => {
-    const regions = [card].concat(Array.prototype.slice.call(card.querySelectorAll(
-        '[itemprop=name],[class*="title" i]'), 0, 5));
-    for (let index = 0; index < regions.length; index++) {
-        const region = regions[index];
-        const parts = Array.prototype.slice.call(region.querySelectorAll('b,strong'), 0, 6);
-        let best = null;
-        for (let part = 0; part < parts.length; part++) {
-            const value = usableTitle(textOf(parts[part], LIMITS.maxText), 300);
-            if (value && (!best || value.length > best.length)) best = value;
-        }
-        const whole = best || usableTitle(textOf(region, LIMITS.maxText), 300);
-        if (whole) return whole;
+const bestTitle = (elements) => {
+    let best = null;
+    for (let index = 0; index < elements.length && index < 8; index++) {
+        const value = usableTitle(textOf(elements[index], LIMITS.maxText), 200);
+        if (value && (!best || value.length > best.length)) best = value;
     }
-    return null;
+    return best;
 };
-// Blog posts put the title as a text node among category badges, hashtags and
-// external links; take the text that remains after those decorations.
-const blogTitle = (card) => {
-    const node = card.querySelector('.post_text');
-    if (!node) return null;
-    const copy = node.cloneNode(true);
-    copy.querySelectorAll('.sub_cat_s,.sub_el,.hash_link,.extlink,a[href^="http"],br,script,style')
-        .forEach((element) => element.remove());
-    return usableTitle(textOf(copy, LIMITS.maxText), 300);
+const regionTitle = (card) => {
+    const named = bestTitle(card.querySelectorAll('[itemprop=name]'));
+    if (named) return named;
+    const regions = card.querySelectorAll('[class*="title" i]');
+    for (let index = 0; index < regions.length && index < 6; index++) {
+        const linked = bestTitle(regions[index].querySelectorAll('a[href]'));
+        if (linked) return linked;
+        const inline = Array.prototype.filter.call(regions[index].childNodes, (node) =>
+            node.nodeType === 3 || (node.nodeType === 1 &&
+                !node.querySelector('ul,div,section,table')));
+        const direct = usableTitle(inline.map((node) => node.nodeType === 3 ?
+            node.nodeValue : textOf(node, LIMITS.maxText)).join(' '), 200);
+        if (direct) return direct;
+    }
+    return bestTitle(card.querySelectorAll('b,strong'));
 };
 const titleFor = (card, anchor) => {
-    const blog = blogTitle(card);
-    if (blog) return {title: blog, source: 'STRUCTURAL'};
+    const aria = usableTitle(anchor.getAttribute('aria-label') || '', 300);
+    if (aria) return {title: aria, source: 'ARIA'};
+    const anchorTitle = usableTitle(anchor.getAttribute('title') || '', 300);
+    if (anchorTitle) return {title: anchorTitle, source: 'STRUCTURAL'};
     const headings = card.querySelectorAll('h1,h2,h3,h4,h5,h6,[role=heading]');
     for (let index = 0; index < headings.length && index < 3; index++) {
         const heading = textOf(headings[index], LIMITS.maxText);
@@ -242,10 +279,6 @@ const titleFor = (card, anchor) => {
     }
     const regional = regionTitle(card);
     if (regional) return {title: regional, source: 'STRUCTURAL'};
-    const aria = usableTitle(anchor.getAttribute('aria-label') || '', 300);
-    if (aria) return {title: aria, source: 'ARIA'};
-    const anchorTitle = usableTitle(anchor.getAttribute('title') || '', 300);
-    if (anchorTitle) return {title: anchorTitle, source: 'STRUCTURAL'};
     const anchors = card.querySelectorAll('a[href]');
     let bestTitle = null;
     for (let index = 0; index < anchors.length && index < 8; index++) {
@@ -306,7 +339,7 @@ const kindFor = (types, text) => {
     return 'UNKNOWN';
 };
 const adLike = (url, card, anchor, extraText) => {
-    if (!url || url.origin !== location.origin || AD_PATH.test(url.pathname)) return true;
+    if (!url || !sameHost(url.hostname) || AD_PATH.test(url.pathname)) return true;
     const rel = (anchor.getAttribute('rel') || '').toLowerCase();
     if (/(^|\s)sponsored(\s|$)/.test(rel)) return true;
     const label = (anchor.getAttribute('aria-label') || '') + ' ' + (anchor.getAttribute('title') || '');
@@ -315,22 +348,19 @@ const adLike = (url, card, anchor, extraText) => {
     return !!(card.getAttribute && (card.getAttribute('data-ad') !== null ||
         card.getAttribute('data-advertisement') !== null));
 };
-const navigationLike = (url, card) => !!url && (url.pathname === '/' ||
-    url.pathname === location.pathname || (NAV_PATH.test(url.pathname) && !POST_ID_PATH.test(url.pathname)) ||
-    !!closest(card, 'nav,header,footer,[role=navigation]') || NAV_TEXT.test(textOf(card, 80)));
+const navigationLike = (url, card, label) => !!url && ((url.pathname === location.pathname &&
+    url.search === location.search) || (NAV_PATH.test(url.pathname + url.search) && !POST_ID_PATH.test(url.pathname)) ||
+    !!closest(card, 'nav,header,footer,[role=navigation]') || NAV_TEXT.test(textOf(card, 80)) ||
+    NAV_TEXT.test(label || '') || ACTION_TEXT.test(label || textOf(card, 200)) || ACTION_TEXT.test(url.search));
 const makeItem = (data) => Object.assign({pageUrl: null, title: '', posterUrl: null, description: null,
-    durationSeconds: null, categories: [], tags: [], kind: 'UNKNOWN', fieldSources: {}, locator: null}, data);
-// 3) Bounded structural groups (similar siblings and URL shapes).
-const groupKey = (pageUrl, card) => {
-    const parent = card.parentElement ? card.parentElement.tagName : '';
-    const flags = (card.querySelector('img') ? 'i' : '') +
-        (card.querySelector('h1,h2,h3,h4,h5,h6') ? 'h' : '') +
-        (card.querySelector('video,source') ? 'v' : '');
-    return parent + '|' + shape(new URL(pageUrl)) + '|' + flags;
-};
+    durationSeconds: null, categories: [], tags: [], kind: 'UNKNOWN', catalog: false,
+    fieldSources: {}, locator: null}, data);
+// 3) Bounded structural groups (similar siblings).
+const groupKey = (card) => (card.parentElement ? card.parentElement.tagName : '') + '|' +
+    (signature(card) || card.tagName);
 const structuralItem = (group, member) => {
     const url = new URL(member.pageUrl);
-    const poster = posterFor(member.card);
+    const poster = window.UVDiscoveryCore.posterFor(member.card);
     const title = titleFor(member.card, member.anchor);
     const duration = secondsText(textOf(member.card, 1000));
     const description = descriptionFor(member.card);
@@ -341,80 +371,46 @@ const structuralItem = (group, member) => {
     if (description) sources.description = 'STRUCTURAL';
     return makeItem({pageUrl: member.pageUrl, title: (title ? title.title : ''),
         posterUrl: (poster ? poster.url : null), description, durationSeconds: duration,
-        tags: tagsFor(member.card),
+        tags: tagsFor(member.card), catalog: catalogLike(url),
         kind: kindFor([], (title ? title.title : '')), fieldSources: sources,
         locator: locator(member.anchor, member.pageUrl),
         evidence: {repeatedInGroup: group.members.length >= 2, hasPoster: !!poster,
             hasTitle: !!(title && title.title), hasLink: true, videoLikeUrl: videoLike(url),
             hasMediaMetadata: !!member.card.querySelector('video,source,[itemtype*="VideoObject"]'),
             hasDuration: duration !== null, adLike: adLike(url, member.card, member.anchor, title ? title.title : ''),
-            navigationLike: navigationLike(url, member.card), duplicate: false, invalidUrl: false,
+            navigationLike: navigationLike(url, member.card, title ? title.title : ''), actionLike: ACTION_TEXT.test(title ? title.title : '') || ACTION_TEXT.test(textOf(member.anchor, 200)), duplicate: false, invalidUrl: false,
             groupSize: group.members.length}});
-};
-const priorityLinks = (options) => {
-    const anchors = [];
-    const seen = {};
-    let links = null;
-    const started = clock();
-    try { links = document.querySelectorAll('a[href]'); } catch (e) { links = null; }
-    if (!links) return {anchors, visited: 0, truncated: false, elapsedMs: 0};
-    const total = Math.min(links.length, options.maxElements);
-    let visited = 0;
-    let truncated = false;
-    for (let index = 0; index < total; index++) {
-        visited++;
-        const element = links[index];
-        const rawHref = element.getAttribute('href') || '';
-        if (!rawHref || rawHref.charAt(0) === '#') continue;
-        const pageUrl = canonical(element.href);
-        if (!pageUrl) continue;
-        let parsed = null;
-        try { parsed = new URL(pageUrl); } catch (e) { continue; }
-        if (!videoLike(parsed) || seen[pageUrl]) continue;
-        seen[pageUrl] = true;
-        anchors.push({anchor: element, pageUrl});
-        if (anchors.length >= LIMITS.maxPriorityAnchors) {
-            truncated = index < total - 1;
-            break;
-        }
-        if (clock() - started > options.budgetMs) {
-            truncated = index < total - 1;
-            break;
-        }
-    }
-    return {anchors, visited, truncated, elapsedMs: Math.round(clock() - started)};
 };
 const structuralItems = (options) => {
     const groups = {};
     const order = [];
-    const addAnchor = (element, knownUrl) => {
-        const rawHref = element.getAttribute('href') || '';
-        if (!rawHref || rawHref.charAt(0) === '#') return;
-        const pageUrl = knownUrl || canonical(element.href);
-        if (!pageUrl) return;
+    const addAnchor = (element) => {
+        if (closest(element, 'header,nav,footer,[role=navigation],[role=menubar],[role=tablist]')) return;
+        const linked = linkable(element);
+        if (!linked || AD_PATH.test(linked.parsed.pathname) ||
+            PAGE_LINK.test(linked.parsed.pathname + linked.parsed.search) ||
+            /\/tags?(\/|$)/i.test(linked.parsed.pathname) ||
+            SOCIAL_HOST.test(linked.parsed.hostname)) return;
         const card = container(element);
         if (!displayed(card)) return;
-        const key = groupKey(pageUrl, card);
+        const key = groupKey(card);
         if (!groups[key]) { groups[key] = {members: [], seen: {}}; order.push(key); }
         const group = groups[key];
-        if (group.members.length < 60 && !group.seen[pageUrl]) {
-            group.seen[pageUrl] = true;
-            group.members.push({card, anchor: element, pageUrl});
+        if (group.members.length < 60 && !group.seen[linked.url]) {
+            group.seen[linked.url] = true;
+            group.members.push({card, anchor: element, pageUrl: linked.url});
         }
     };
-    const priority = priorityLinks(options);
-    let scan = null;
-    if (priority.anchors.length >= 3) {
-        priority.anchors.forEach((entry) => addAnchor(entry.anchor, entry.pageUrl));
-        scan = {visited: priority.visited, truncated: priority.truncated,
-            elapsedMs: priority.elapsedMs};
-    } else {
-        scan = walk(document.body, options, (element) => {
-            if (element.tagName !== 'A') return true;
-            addAnchor(element);
-            return true;
-        });
+    const started = clock();
+    let links = null;
+    try { links = document.querySelectorAll('a[href]'); } catch (e) { links = null; }
+    const total = links ? Math.min(links.length, options.maxElements) : 0;
+    for (let index = 0; index < total; index++) {
+        addAnchor(links[index]);
+        if (clock() - started > options.budgetMs) break;
     }
+    const scan = {visited: total, truncated: !!links && links.length > total,
+        elapsedMs: Math.round(clock() - started)};
     const items = [];
     let used = 0;
     for (let index = 0; index < order.length && used < options.maxGroups && items.length < LIMITS.maxItems; index++) {
@@ -442,6 +438,7 @@ const mergeItems = (primary, secondary) => {
             if (!existing.fieldSources[field]) existing.fieldSources[field] = item.fieldSources[field];
         });
         existing.categories = (existing.categories || []).concat(item.categories || []);
+        existing.catalog = existing.catalog || item.catalog;
         existing.tags = (existing.tags || []).concat(item.tags || [])
             .filter((value, index, all) => all.indexOf(value) === index).slice(0, 30);
         existing.evidence.hasPoster = existing.evidence.hasPoster || item.evidence.hasPoster;
@@ -458,13 +455,17 @@ const scan = (raw) => {
     const started = clock();
     try {
         const structural = structuralItems(options);
+        const rich = structural.items.filter((item) => item.evidence.hasPoster || item.evidence.hasMediaMetadata).length;
+        if (rich >= 3) structural.items.forEach((item) => {
+            if (!item.evidence.hasPoster && !item.evidence.hasMediaMetadata && !item.evidence.videoLikeUrl)
+                item.catalog = true;
+        });
         const api = window.UVDiscoveryCore;
         const metadata = mergeItems(mergeItems([], api.jsonLdItems()), api.microdataItems());
-        const known = new Set(metadata.map((item) => canonical(item.pageUrl)));
-        let items = mergeItems(metadata, structural.items.filter((item) => known.has(canonical(item.pageUrl))));
+        let items = mergeItems(metadata, structural.items);
         if (!metadata.length) {
             const fallback = api.pageFallbackItem();
-            items = mergeItems(fallback ? [fallback] : [], structural.items);
+            items = mergeItems(fallback ? [fallback] : [], items);
         }
         return {url: location.href, items,
             stats: {elementsVisited: structural.stats.visited, groups: structural.groupCount,

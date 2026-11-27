@@ -68,7 +68,9 @@ public class App extends Application {
         // Phones and tablets (touchscreen, not in TV mode) are never "tv", whichever APK was installed
         boolean looksLikeTv = getSystemService(UiModeManager.class).getCurrentModeType() == Configuration.UI_MODE_TYPE_TELEVISION
             || !getPackageManager().hasSystemFeature(PackageManager.FEATURE_TOUCHSCREEN);
-        tv = !flavor.equals("android") && looksLikeTv;
+        boolean testTv = (getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0
+            && prefs.getBoolean("forceTv", false);
+        tv = testTv || (!flavor.equals("android") && looksLikeTv);
 
         // WebLock kept one locked URL; carry it over as a favorite
         String old = getSharedPreferences("weblock", MODE_PRIVATE).getString("url", null);

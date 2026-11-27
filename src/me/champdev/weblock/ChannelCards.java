@@ -26,6 +26,7 @@ final class ChannelCards {
         FrameLayout art = new FrameLayout(activity);
         art.setBackground(background(activity, 0xFF24202D, 10, false));
         art.setClipToOutline(true);
+        art.setTag(item.pageUrl);
         ImageView image = new ImageView(activity);
         image.setScaleType(ImageView.ScaleType.CENTER_CROP);
         art.addView(image, new FrameLayout.LayoutParams(-1, -1));
@@ -53,6 +54,12 @@ final class ChannelCards {
         return card;
     }
 
+    static View sectionLabel(Activity activity, String value) {
+        TextView view = text(activity, value, App.tv ? 14 : 12, Home.MUTED, true);
+        view.setPadding(0, dp(activity, 12), 0, dp(activity, 6));
+        return view;
+    }
+
     private static TextView text(Activity activity, String value, float size, int color, boolean bold) {
         TextView view = new TextView(activity);
         view.setText(value);
@@ -63,14 +70,15 @@ final class ChannelCards {
     }
 
     private static void focusable(Activity activity, View view) {
-        StateListDrawable states = new StateListDrawable();
+        StateListDrawable ring = new StateListDrawable();
         GradientDrawable focused = new GradientDrawable();
-        focused.setColor(Home.CARD_HI);
+        focused.setColor(0x00000000);
         focused.setCornerRadius(dp(activity, 10));
-        focused.setStroke(dp(activity, 2), Home.ACCENT);
-        states.addState(new int[]{android.R.attr.state_focused}, focused);
-        states.addState(new int[0], background(activity, Home.CARD, 10, false));
-        view.setBackground(states);
+        focused.setStroke(dp(activity, 3), Home.ACCENT);
+        ring.addState(new int[]{android.R.attr.state_focused}, focused);
+        ring.addState(new int[0], new GradientDrawable());
+        view.setBackground(background(activity, Home.CARD, 10, false));
+        view.setForeground(ring);
         view.setFocusable(true);
         view.setClickable(true);
     }

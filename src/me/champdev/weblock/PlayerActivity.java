@@ -73,6 +73,8 @@ public class PlayerActivity extends Activity {
     String casting;                  // the TV this video was sent to, while the phone is its remote
     static final float[] SPEEDS = {0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f};
     static final int GESTURE_BAR_DP = 140;
+    /** The page's stream kept failing: ask the channel to open the item again and get a fresh URL. */
+    static final int RESULT_SOURCE_RETRY = 2;
 
     ExoPlayer player;
     SurfaceView surface;
@@ -126,11 +128,15 @@ public class PlayerActivity extends Activity {
     boolean subsTried;   // the remembered or automatic subtitles were looked at for this video
     MediaItem.Builder mediaItem;   // kept so an OpenSubtitles pick can be added to the playing stream
     List<MediaItem.SubtitleConfiguration> subList;
+    List<QualityOption> directQualities = new ArrayList<>();   // a page's one-URL-per-quality list
+    String streamUrl, streamMime;
+    long qualityAt;
 
     private float shownFps;
 
     long startedAt;   // where this video was resumed (0: from the start)
     int saveTicks;
+    int streamRetries;
     final Runnable tick = new Runnable() {
         @Override public void run() {
             update();
@@ -158,6 +164,13 @@ public class PlayerActivity extends Activity {
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         String url = getIntent().getStringExtra("url");
         if (url == null) { finish(); return; }
+        streamUrl = url;
+        streamMime = getIntent().hasExtra("forceMime") ? getIntent().getStringExtra("forceMime")
+            : getIntent().hasExtra("mime") ? getIntent().getStringExtra("mime")
+            : getIntent().getBooleanExtra("dash", false) ? androidx.media3.common.MimeTypes.APPLICATION_MPD
+            : Sniffer.path(url).endsWith(".flv") ? androidx.media3.common.MimeTypes.VIDEO_FLV
+            : androidx.media3.common.MimeTypes.APPLICATION_M3U8;
+        directQualities = QualityOption.parse(getIntent().getStringExtra("qualities"));
         base = Sniffer.path(url);
         Subs.delayMs = 0;   // timing belongs to one video
         // The manifest says fullUser: a phone opens the player the way it is held (no landscape flash), a TV is landscape anyway.
@@ -166,6 +179,12 @@ public class PlayerActivity extends Activity {
         buildUi();
         routeThroughWarp();
         startPlayer(url);
+        episodeLine();
+        loadSeries();
+        showControls();
+        App.main.post(tick);
+        if (android.os.Build.VERSION.SDK_INT >= 33) registerReceiver(pipToggle, new android.content.IntentFilter(PIP_TOGGLE), 4 /* RECEIVER_NOT_EXPORTED */);
+        else registerReceiver(pipToggle, new android.content.IntentFilter(PIP_TOGGLE));
     }
 
     List<Iptv.Channel> sibs = new ArrayList<>();   // a live channel's category and then the country's other ones, for Channels and the +/- keys
@@ -990,7 +1009,10 @@ public class PlayerActivity extends Activity {
         String h = vf == null ? "" : qualityLabel(vf.height, rate);
         String pq = "";
         if (page != null) for (String[] v : page.qualities.values()) if (!v[1].isEmpty()) pq = v[0];
-        if (video <= 1 && page != null && !page.qualities.isEmpty()) {
+        String dq = directQualityNow();
+        if (!directQualities.isEmpty()) {
+            show(chipQuality, true, App.t(R.string.player_quality_now, dq.isEmpty() ? (h.isEmpty() ? App.t(R.string.player_auto) : h) : dq));
+        } else if (video <= 1 && page != null && !page.qualities.isEmpty()) {
             // The page's own quality list
             show(chipQuality, true, App.t(R.string.player_quality_now, pq.isEmpty() ? (h.isEmpty() ? App.t(R.string.player_auto) : h) : pq));
         } else show(chipQuality, video > 1, App.t(R.string.player_quality_now, manual ? h : h.isEmpty() ? App.t(R.string.player_auto) : App.t(R.string.player_auto_quality, h)));
@@ -1020,7 +1042,7 @@ public class PlayerActivity extends Activity {
         // Under the title: the episode, then what is picked (quality, audio, Sub / Dub, subtitles, server)
         List<String> info = new ArrayList<>();
         if (!epText.isEmpty()) info.add(epText);
-        String q = !pq.isEmpty() ? pq : h;
+        String q = !dq.isEmpty() ? dq : !pq.isEmpty() ? pq : h;
         if (!q.isEmpty()) info.add(q);
         if (audio > 1 && !audioNow.isEmpty()) info.add(audioNow);   // only when there is a choice ("Audio 1" says nothing)
         if (subDub().size() >= 2) info.add(sd);
@@ -1104,7 +1126,9 @@ public class PlayerActivity extends Activity {
     }
 
     void startPlayer(String url) {
-        Log.i(TAG, "stream " + url + " headers " + getIntent().getStringExtra("headers"));
+        if (player != null) { player.release(); player = null; }
+        streamUrl = url;
+        Log.i(TAG, "stream " + streamUrl + " headers " + getIntent().getStringExtra("headers"));
         Map<String, String> headers = new HashMap<>();
         String ua = "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Mobile Safari/537.36";
         try {
@@ -1115,7 +1139,7 @@ public class PlayerActivity extends Activity {
             }
         } catch (Exception ignored) { }
         DefaultHttpDataSource.Factory http = new DefaultHttpDataSource.Factory().setUserAgent(ua).setAllowCrossProtocolRedirects(true)
-            .setConnectTimeoutMs(15000).setReadTimeoutMs(30000).setDefaultRequestProperties(headers);
+            .setConnectTimeoutMs(App.tv ? 30000 : 15000).setReadTimeoutMs(App.tv ? 60000 : 30000).setDefaultRequestProperties(headers);
         // Direct signed streams need the page headers on every playlist/segment request, not only as factory defaults
         final Map<String, String> directHeaders = new HashMap<>(headers);
         if (getIntent().hasExtra("forceMime")) {
@@ -1133,10 +1157,7 @@ public class PlayerActivity extends Activity {
         DataSource.Factory data = new androidx.media3.datasource.DefaultDataSource.Factory(this, web);   // downloaded subtitles are local files
 
         // IPTV passes its own media type ("" = let ExoPlayer read it off the URL); pages hand over HLS, DASH or a live FLV
-        String mime = getIntent().hasExtra("forceMime") ? getIntent().getStringExtra("forceMime")
-            : getIntent().hasExtra("mime") ? getIntent().getStringExtra("mime")
-            : getIntent().getBooleanExtra("dash", false) ? MimeTypes.APPLICATION_MPD
-            : Sniffer.path(url).endsWith(".flv") ? MimeTypes.VIDEO_FLV : MimeTypes.APPLICATION_M3U8;
+        String mime = streamMime == null ? "" : streamMime;
         MediaItem.Builder item = mediaItem = new MediaItem.Builder().setUri(url);
         if (!mime.isEmpty()) item.setMimeType(mime);
         List<MediaItem.SubtitleConfiguration> subs = subList = new ArrayList<>();
@@ -1193,6 +1214,11 @@ public class PlayerActivity extends Activity {
                 if (s == Player.STATE_READY && !scrobbled && player.getPlayWhenReady()) { scrobbled = true; scrobble("start"); }
                 if (s == Player.STATE_READY && !subsTried) { subsTried = true; autoSubs(); loadSkips(); }
                 if (s == Player.STATE_ENDED) {
+                    if (readyAt == 0 && !isFinishing()) {
+                        setResult(RESULT_SOURCE_RETRY);
+                        finish();
+                        return;
+                    }
                     resume.remove(base);
                     scrobble("stop");
                     int[] n = episodeStep(1);
@@ -1235,19 +1261,42 @@ public class PlayerActivity extends Activity {
             @Override public void onPlayerError(PlaybackException e) {
                 Log.w(TAG, "playback error", e);
                 // which request failed and how: the answer's status, its address and what was sent with it
+                int response = 0;
                 for (Throwable c = e.getCause(); c != null; c = c.getCause()) {
                     if (c instanceof androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException) {
                         androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException r = (androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException) c;
+                        response = r.responseCode;
                         Log.w(TAG, "FAILED " + r.responseCode + " " + r.dataSpec.uri + " sent " + r.dataSpec.httpRequestHeaders.keySet() + " + " + getIntent().getStringExtra("headers")
                             + " answer " + r.headerFields.get("content-type") + " server " + r.headerFields.get("server"));
                     } else if (c instanceof androidx.media3.datasource.HttpDataSource.HttpDataSourceException) {
                         Log.w(TAG, "FAILED " + c + " " + ((androidx.media3.datasource.HttpDataSource.HttpDataSourceException) c).dataSpec.uri);
-                    } else if (c instanceof androidx.media3.common.ParserException) Log.w(TAG, "FAILED parse " + c.getMessage() + " stream " + getIntent().getStringExtra("url"));
+                    } else if (c instanceof androidx.media3.common.ParserException) Log.w(TAG, "FAILED parse " + c.getMessage() + " stream " + streamUrl);
+                }
+                // A signed URL the CDN rejects cannot come back by asking for the same bytes: the page must issue a fresh one.
+                if (response == 401 || response == 403 || response == 404 || response == 410) {
+                    setResult(RESULT_SOURCE_RETRY);
+                    finish();
+                    return;
+                }
+                // A slow TV can fail the first stream requests while the server/CDN is still warming up.
+                // Retry inside the player instead of dropping the viewer back to the feed.
+                if (!isFinishing() && streamRetries < 3) {
+                    streamRetries++;
+                    Toast.makeText(PlayerActivity.this,
+                        App.t(R.string.player_retrying, streamRetries, 3), Toast.LENGTH_SHORT).show();
+                    ExoPlayer failed = player;
+                    player = null;
+                    if (failed != null) failed.release();
+                    String retryUrl = streamUrl;
+                    App.main.postDelayed(() -> { if (!isFinishing()) startPlayer(retryUrl); }, 1000L * streamRetries);
+                    return;
                 }
                 // a channel that fails once stays listed (a stream can be down for a while, or fail on this device only); only the background check hides one
                 Toast.makeText(PlayerActivity.this, App.t(getIntent().hasExtra("mime") ? R.string.player_channel_offline : R.string.player_cant_play, e.getErrorCodeName()),
                     Toast.LENGTH_LONG).show();
-                setResult(RESULT_CANCELED);
+                // A page hands over a signed stream URL. When it fails, a later click works because
+                // the page is asked again: tell the channel that instead of silently dropping to the feed.
+                setResult(RESULT_SOURCE_RETRY);
                 finish();
             }
         });
@@ -1262,18 +1311,13 @@ public class PlayerActivity extends Activity {
         if (at == null) at = resume.get(base);
         if (carryMs > 0 && SystemClock.elapsedRealtime() - carryAt < 45000) at = carryMs;
         carryMs = 0;
+        if (qualityAt > 0) { at = qualityAt; qualityAt = 0; }
         if (getIntent().hasExtra("castAt")) at = getIntent().getLongExtra("castAt", 0);   // sent from a phone: carry on where it was
         startedAt = at == null ? 0 : at;
         if (at != null && at > 10000) say(App.t(R.string.player_resumed_at, clock(at)));
         if (at != null && at > 10000) player.setMediaItem(item.build(), at); else player.setMediaItem(item.build());
         player.prepare();
         player.play();
-        episodeLine();
-        loadSeries();
-        showControls();
-        App.main.post(tick);
-        if (android.os.Build.VERSION.SDK_INT >= 33) registerReceiver(pipToggle, new android.content.IntentFilter(PIP_TOGGLE), 4 /* RECEIVER_NOT_EXPORTED */);
-        else registerReceiver(pipToggle, new android.content.IntentFilter(PIP_TOGGLE));
     }
 
     /**
@@ -1569,9 +1613,29 @@ public class PlayerActivity extends Activity {
 
     // Quality: the stream's own choices if it has several, else the page's quality list (a page that serves one playlist per quality)
     void pickQuality() {
+        if (!directQualities.isEmpty()) { pickDirectQuality(); return; }
         WebActivity page = WebActivity.active;
         if (page != null && !page.qualities.isEmpty() && countVideo(player.getCurrentTracks()) <= 1) pickFromPage(byHeight(page.qualities), App.t(R.string.player_quality), App.t(R.string.player_no_quality));
         else pickVideo(player.getCurrentTracks());
+    }
+
+    String directQualityNow() {
+        for (QualityOption q : directQualities) if (q.url.equals(streamUrl)) return q.label;
+        return "";
+    }
+
+    void pickDirectQuality() {
+        List<String> labels = new ArrayList<>();
+        for (QualityOption q : directQualities) labels.add(q.label + (q.url.equals(streamUrl) ? "  \u2713" : ""));
+        sheet(App.t(R.string.player_quality), labels.toArray(new String[0]), (d, i) -> {
+            QualityOption q = directQualities.get(i);
+            if (q.url.equals(streamUrl)) return;
+            qualityAt = player == null ? 0 : Math.max(0, player.getCurrentPosition());
+            streamMime = q.mime;
+            streamRetries = 0;
+            startPlayer(q.url);
+            say(q.label);
+        });
     }
 
     /** A page's qualities highest first ("Auto" and other words on top): sites list them in whatever order their menu has right now. */
@@ -1870,8 +1934,8 @@ public class PlayerActivity extends Activity {
 
     /** A page's movie, series or anime (not a live channel, not an IPTV stream, not something already on the device). */
     boolean canDownload() {
-        String url = String.valueOf(getIntent().getStringExtra("url"));
-        return player != null && !player.isCurrentMediaItemLive() && !getIntent().hasExtra("mime") && url.matches("(?i)https?://.*");
+        return player != null && !player.isCurrentMediaItemLive() && !getIntent().hasExtra("mime") &&
+            streamUrl != null && streamUrl.matches("(?i)https?://.*");
     }
 
     /** The file name: "Movie (2024)", or "Show - S01E02 - Episode title" when the episode is known. */
@@ -1893,8 +1957,8 @@ public class PlayerActivity extends Activity {
      * written, and where, before anything starts.
      */
     void confirmDownload() {
-        String url = String.valueOf(getIntent().getStringExtra("url")), headers = getIntent().getStringExtra("headers"), base = downloadName();
-        boolean dash = getIntent().getBooleanExtra("dash", false);
+        String url = streamUrl, headers = getIntent().getStringExtra("headers"), base = downloadName();
+        boolean dash = streamMime != null && streamMime.contains("dash");
         androidx.media3.common.Format vf = player.getVideoFormat();
         int playing = vf == null ? 0 : vf.height;   // when the playlist does not say how tall the picture is
         say(App.t(R.string.dl_checking));
@@ -1924,7 +1988,8 @@ public class PlayerActivity extends Activity {
     void download(String base, Downloads.Plan plan) {
         if (android.os.Build.VERSION.SDK_INT >= 33 && !App.tv && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED)
             requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS}, 77);   // so the progress shows in the notification shade
-        Downloads.Item it = Downloads.enqueue(getIntent().getStringExtra("url"), getIntent().getStringExtra("headers"), base, getIntent().getBooleanExtra("dash", false), plan);
+        Downloads.Item it = Downloads.enqueue(streamUrl, getIntent().getStringExtra("headers"), base,
+            streamMime != null && streamMime.contains("dash"), plan);
         say(App.t(R.string.dl_added, it.name + "." + it.ext));
     }
 

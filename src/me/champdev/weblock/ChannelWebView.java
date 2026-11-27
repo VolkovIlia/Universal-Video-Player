@@ -14,13 +14,8 @@ import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 
-import org.json.JSONObject;
-import org.json.JSONTokener;
-
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
-import java.util.Collections;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -31,11 +26,12 @@ final class ChannelWebView {
     interface Listener {
         void onLoading(String message);
         void onChannel(ChannelData.Scan scan, ChannelData.Structure structure, boolean append);
+        void onStructureChanged();
         void onPaginationLoading();
         void onPaginationEnd();
         void onPaginationError(String message);
         void onVideo(String url, boolean dash, String mime, Map<String, String> headers, String title,
-                     List<String> subtitles);
+                     List<String> subtitles, String qualities);
         void onChannelError(String message);
     }
 
@@ -45,9 +41,9 @@ final class ChannelWebView {
     private final Listener listener;
     private final AtomicInteger generation = new AtomicInteger();
     private ChannelData.Structure structure;
-    private String origin, channelUrl, pageUrl;
+    private String origin, channelUrl, pageUrl, structureKey;
     private boolean detail, destroyed, handed, pageError, captureQueued, autoFollowed;
-    private boolean appendMode, loadingMore, lastAppend, directLoads;
+    private boolean appendMode, loadingMore, lastAppend, directLoads, silentRefresh, scanningStructure, scanQueued, operationPending;
     private int scanAttempts, videoAttempts;
     private final java.util.Set<String> loadedPages = new java.util.HashSet<>();
 
@@ -67,31 +63,32 @@ final class ChannelWebView {
             return;
         }
         generation.incrementAndGet();
-        detail = false;
-        handed = false;
-        pageError = false;
-        structure = null;
-        scanAttempts = 0;
-        appendMode = false;
-        loadingMore = false;
+        detail = false; handed = false; pageError = false;
+        String nextOrigin = knownOrigin == null ? SiteAddress.origin(normalized) : knownOrigin;
+        boolean sameSite = structure != null && origin != null && origin.equals(nextOrigin);
+        if (!sameSite) { structure = null; structureKey = null; structureValidated = false; }
+        scanningStructure = false;
+        scanAttempts = 0; appendMode = false; loadingMore = false; scanQueued = false; operationPending = false;
         directLoads = Warp.state == Warp.State.OFF || Warp.state == Warp.State.FAILED;
-        loadedPages.clear();
-        channelUrl = normalized;
-        origin = knownOrigin == null ? SiteAddress.origin(normalized) : knownOrigin;
-        listener.onLoading("Открываю сайт…");
+        loadedPages.clear(); channelUrl = normalized;
+        origin = nextOrigin;
+        lastScan = null;
+        ChannelCache.Entry cached = sameSite ? null : ChannelCache.load(normalized);
+        silentRefresh = cached != null;
+        if (cached != null) {
+            structure = cached.structure; lastScan = cached.scan;
+            structureKey = ChannelCache.signature(cached.structure);
+            listener.onChannel(cached.scan, cached.structure, false);
+        } else if (!sameSite) listener.onLoading("Открываю сайт…");
         load(normalized);
     }
 
     void openItem(ChannelData.Item item) {
         if (item == null || item.pageUrl == null) return;
         generation.incrementAndGet();
-        detail = true;
-        handed = false;
-        pageError = false;
-        videoAttempts = 0;
-        pageUrl = item.pageUrl;
-        sniffer.fresh();
-        listener.onLoading("Ищу видео…");
+        detail = true; loadingMore = false; appendMode = false; scanQueued = false; web.stopLoading();
+        handed = false; pageError = false; videoAttempts = 0;
+        pageUrl = item.pageUrl; sniffer.fresh();
         load(item.pageUrl);
         queueCapture(1800);
     }
@@ -136,12 +133,15 @@ final class ChannelWebView {
         ChannelData.Operation page = structure.pagination;
         if (page.url != null) {
             String next = SiteAddress.normalize(page.url);
-            if (next == null || next.equals(web.getUrl()) || loadedPages.contains(next)) {
+            if (next == null) { listener.onPaginationEnd(); return; }
+            if (next.equals(web.getUrl()) || loadedPages.contains(next)) {
+                if (scanningStructure) return;
                 listener.onPaginationEnd();
                 return;
             }
             loadingMore = true;
             appendMode = true;
+            scanQueued = false;
             pageError = false;
             handed = false;
             scanAttempts = 0;
@@ -161,29 +161,39 @@ final class ChannelWebView {
     }
 
     private void dispatch(ChannelData.Operation operation, String input, boolean append) {
+        generation.incrementAndGet();
+        scanQueued = false;
         String script = scripts.action(operation, input);
         if (script == null) {
+            refreshStructure();
             listener.onChannelError("Сайт не показал этот элемент управления");
             return;
         }
-        appendMode = append;
+        appendMode = append; operationPending = !append;
         if (!append) {
-            loadedPages.clear();
-            loadingMore = false;
+            loadedPages.clear(); loadingMore = false;
             listener.onLoading(operation.kind == ChannelData.Kind.SEARCH ? "Ищу…" : "Применяю фильтр…");
+            final int ticket = generation.get();
+            web.postDelayed(() -> { if (operationPending && ticket == generation.get() && !detail && !destroyed) { scanQueued = false; scanNow(); } },
+                operation.kind == ChannelData.Kind.SEARCH ? 6000 : 4000);
         }
         web.evaluateJavascript(script, value -> {
-            if (!"{\"found\":true}".equals(normalizeJson(unwrap(value)))) {
+            if (!"{\"found\":true}".equals(JsonWire.normalize(JsonWire.unwrap(value)))) {
                 if (operation.opener != null) {
                     dispatch(new ChannelData.Operation(operation.id, operation.kind, operation.opener,
-                        null, ChannelData.Interaction.CLICK, operation.timeoutMs, operation.label, null),
-                        input, append);
+                        null, ChannelData.Interaction.CLICK, operation.timeoutMs, operation.label, null,
+                        operation.value), input, append);
                 } else {
+                    operationPending = false;
+                    refreshStructure();
                     listener.onChannelError("Сайт изменил страницу; обновите канал");
                 }
                 return;
             }
-            web.postDelayed(this::scanNow, operation.kind == ChannelData.Kind.SEARCH ? 1800 : 1200);
+            if (operation.kind == ChannelData.Kind.FILTER) {
+                web.postDelayed(ChannelWebView.this::refreshStructure, 900);
+            }
+            scheduleScan(operation.kind == ChannelData.Kind.SEARCH ? 1800 : 1200);
         });
     }
 
@@ -215,14 +225,14 @@ final class ChannelWebView {
                 || scheme.equals("javascript")) return false;
             if (!scheme.equals("http") && !scheme.equals("https")) return true;
             if (request.isForMainFrame() && request.isRedirect()) return false;
-            return !sameOrigin(request.getUrl().toString());
+            return !SiteAddress.sameOrigin(origin, request.getUrl().toString());
         }
 
         @Override public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
             sniffer.request(request.getUrl().toString(), request.getRequestHeaders());
             String host = request.getUrl().getHost();
             if (host == null || request.isForMainFrame() || !AdBlock.enabled()
-                || !AdBlock.blocked(host) || sameOrigin("https://" + host)) return null;
+                || !AdBlock.blocked(host) || SiteAddress.sameOrigin(origin, "https://" + host)) return null;
             return new WebResourceResponse("text/plain", "utf-8",
                 new ByteArrayInputStream(new byte[0]));
         }
@@ -237,13 +247,12 @@ final class ChannelWebView {
             if (pageError || destroyed) return;
             origin = SiteAddress.origin(url);
             if (detail) {
-                videoAttempts = 0;
-                queueCapture(1200);
+                if (pageUrl != null && !pageUrl.equals(SiteAddress.normalize(url))) return;
+                videoAttempts = 0; queueCapture(1200);
             } else {
-                channelUrl = url;
-                scanAttempts = 0;
-                if (!loadingMore) listener.onLoading("Строю канал…");
-                view.postDelayed(ChannelWebView.this::scanNow, 500);
+                channelUrl = url; scanAttempts = 0;
+                if (!loadingMore && !silentRefresh && structure == null) listener.onLoading("Строю канал…");
+                scheduleScan(500);
             }
         }
 
@@ -252,10 +261,12 @@ final class ChannelWebView {
             if (!request.isForMainFrame() || String.valueOf(error.getDescription()).contains("ERR_ABORTED")) {
                 return;
             }
+            if (detail && pageUrl != null && !pageUrl.equals(SiteAddress.normalize(request.getUrl().toString()))) {
+                return;
+            }
             pageError = true;
             boolean append = loadingMore;
-            loadingMore = false;
-            appendMode = false;
+            loadingMore = false; appendMode = false;
             if (append) listener.onPaginationError("Следующая страница не загрузилась");
             else listener.onChannelError("Сайт не открылся. Проверьте соединение и повторите.");
         }
@@ -316,49 +327,61 @@ final class ChannelWebView {
         final int ticket = generation.get();
         web.evaluateJavascript(scripts.scan(), value -> {
             if (ticket != generation.get() || destroyed) return;
-            ChannelData.Result<ChannelData.Scan> parsed = ChannelData.parseScan(unwrap(value));
-            if (!parsed.ok()) {
-                retryScan("Не удалось прочитать каталог: " + parsed.error);
-                return;
-            }
-            if (parsed.value.items.isEmpty()) {
-                retryScan("На этой странице пока нет карточек");
-                return;
-            }
-            scanAttempts = 0;
-            lastScan = parsed.value;
-            lastAppend = appendMode;
-            appendMode = false;
-            loadingMore = false;
+            ChannelData.Result<ChannelData.Scan> parsed = ChannelData.parseScan(JsonWire.unwrap(value));
+            if (!parsed.ok()) { retryScan("Не удалось прочитать каталог: " + parsed.error); return; }
+            if (parsed.value.items.isEmpty()) { retryScan("На этой странице пока нет карточек"); return; }
+            scanAttempts = 0; lastScan = parsed.value; operationPending = false;
+            lastAppend = appendMode; appendMode = false; loadingMore = false; silentRefresh = false;
             loadedPages.add(SiteAddress.normalize(parsed.value.documentUrl));
             listener.onChannel(parsed.value, structure, lastAppend);
-            scanStructure(ticket);
+            if (!structureValidated || structure == null) scanStructure(ticket);
+            else { ChannelCache.save(parsed.value, structure); android.util.Log.i("channel", "structure reused " + parsed.value.documentUrl); }
+            structureValidated = true;
         });
+    }
+
+    private void scheduleScan(long delay) {
+        if (scanQueued || destroyed || detail) return;
+        scanQueued = true; int ticket = generation.get();
+        web.postDelayed(() -> { if (ticket == generation.get()) { scanQueued = false; scanNow(); } }, delay);
     }
 
     private void retryScan(String finalError) {
-        if (++scanAttempts < 10) {
-            web.postDelayed(this::scanNow, scanAttempts < 4 ? 600 : 1000);
-        } else {
-            boolean append = appendMode;
-            loadingMore = false;
-            appendMode = false;
-            if (append) listener.onPaginationError(finalError);
-            else listener.onChannelError(finalError);
-        }
+        if (++scanAttempts < 10) { scheduleScan(scanAttempts < 4 ? 600 : 1000); return; }
+        boolean append = appendMode; operationPending = false;
+        loadingMore = false; appendMode = false; if (append) listener.onPaginationError(finalError);
+        else listener.onChannelError(finalError);
     }
 
     private void scanStructure(int ticket) {
+        android.util.Log.i("channel", "structure scan");
+        scanningStructure = true;
         web.evaluateJavascript(scripts.structure(), value -> {
-            if (ticket != generation.get() || destroyed) return;
-            ChannelData.Result<ChannelData.Structure> parsed = ChannelData.parseStructure(unwrap(value));
-            if (!parsed.ok()) return;
+            if (ticket != generation.get() || destroyed) { scanningStructure = false; return; }
+            ChannelData.Result<ChannelData.Structure> parsed = ChannelData.parseStructure(JsonWire.unwrap(value));
+            if (!parsed.ok()) { scanningStructure = false; return; }
+            scanningStructure = false;
+            String next = ChannelCache.signature(parsed.value);
+            boolean changed = structureKey != null && next != null && !structureKey.equals(next);
+            boolean first = structureKey == null;
             structure = parsed.value;
-            if (lastScan != null) listener.onChannel(lastScan, structure, lastAppend);
+            structureValidated = true;
+            if (lastScan != null) {
+                if (first || changed || lastAppend) listener.onChannel(lastScan, structure, lastAppend);
+                if (!lastAppend && (first || changed)) ChannelCache.save(lastScan, structure);
+                if (changed) listener.onStructureChanged();
+            }
+            structureKey = next;
         });
     }
 
+    private void refreshStructure() {
+        if (destroyed || detail || scanningStructure) return;
+        scanStructure(generation.get());
+    }
+
     private ChannelData.Scan lastScan;
+    private boolean structureValidated;
 
     private void videoSeen() {
         if (!detail || destroyed) return;
@@ -379,98 +402,83 @@ final class ChannelWebView {
         if (videoAttempts == 0 || videoAttempts % 4 == 0) {
             web.evaluateJavascript(scripts.activatePlayer(), null);
         }
-        Sniffer.Hit hit = sniffer.best();
-        if (hit != null) {
-            handed = true;
-            sniffer.handedOff(hit);
-            web.evaluateJavascript("postMessage({fp:'pause',hold:1},'*');" +
-                "document.querySelectorAll('video,audio').forEach(function(m){m.pause();});", null);
-            listener.onVideo(hit.url, hit.dash,
-                hit.dash ? "application/dash+xml" : "application/x-mpegURL",
-                headers(hit.headers, hit.url), String.valueOf(web.getTitle()), sniffer.subtitles());
-            return;
-        }
         web.evaluateJavascript(WebActivity.DECLARED_MEDIA, value -> {
             if (destroyed || handed || !detail) return;
-            String text = unwrap(value);
-            if (text == null) {
-                retryVideo();
+            ChannelMedia declared = ChannelMedia.parse(JsonWire.unwrap(value));
+            Sniffer.Hit hit = sniffer.best();
+            if (hit != null && (declared == null || !declared.multipleQualities())) {
+                handOff(hit);
                 return;
             }
-            try {
-                JSONObject media = new JSONObject(text);
-                String url = media.optString("url", "");
-                if (!url.isEmpty() && url.matches("(?i)^https?://.+")) {
-                    handed = true;
-                    web.evaluateJavascript("document.querySelectorAll('video,audio')" +
-                        ".forEach(function(m){m.pause();});", null);
-                    String mime = media.optString("mime", "");
-                    listener.onVideo(url, media.optBoolean("dash"), mime,
-                        headers(Collections.emptyMap(), url), String.valueOf(web.getTitle()),
-                        sniffer.subtitles());
-                    return;
-                }
-                String external = media.optString("external", "");
-                if (!autoFollowed && external.matches("(?i)^https?://.+")) {
-                    autoFollowed = true;
-                    videoAttempts = 0;
-                    pageUrl = external;
-                    web.loadUrl(external);
-                    return;
-                }
-            } catch (Exception ignored) { }
+            if (declared != null && declared.url != null) {
+                handed = true;
+                web.evaluateJavascript("document.querySelectorAll('video,audio')" +
+                    ".forEach(function(m){m.pause();});", null);
+                listener.onVideo(declared.url, declared.dash, declared.mime,
+                    StreamHeaders.of(web.getSettings().getUserAgentString(), null, declared.url,
+                        pageUrl == null ? web.getUrl() : pageUrl), String.valueOf(web.getTitle()),
+                    sniffer.subtitles(), String.valueOf(declared.qualities));
+                return;
+            }
+            if (hit != null) {
+                handOff(hit);
+                return;
+            }
+            if (declared != null && declared.external != null && !autoFollowed) {
+                autoFollowed = true;
+                videoAttempts = 0;
+                pageUrl = declared.external;
+                web.loadUrl(declared.external);
+                return;
+            }
             retryVideo();
         });
     }
 
+    private void handOff(Sniffer.Hit hit) {
+        handed = true;
+        sniffer.handedOff(hit);
+        web.evaluateJavascript("postMessage({fp:'pause',hold:1},'*');" +
+            "document.querySelectorAll('video,audio').forEach(function(m){m.pause();});", null);
+        listener.onVideo(hit.url, hit.dash, Sniffer.mediaMime(hit),
+            StreamHeaders.of(web.getSettings().getUserAgentString(), hit.headers, hit.url,
+                pageUrl == null ? web.getUrl() : pageUrl),
+            String.valueOf(web.getTitle()), sniffer.subtitles(), "");
+    }
+
     private void retryVideo() {
-        if (++videoAttempts < 45) queueCapture(1000);
-        else listener.onChannelError("Видео не найдено. Вернитесь в канал или откройте страницу заново.");
-    }
-
-    private Map<String, String> headers(Map<String, String> observed, String mediaUrl) {
-        Map<String, String> values = new HashMap<>();
-        values.put("User-Agent", web.getSettings().getUserAgentString());
-        values.put("Icy-MetaData", "1");
-        values.put("Accept", "*/*");
-        values.put("Accept-Language", "en-US,en;q=0.9");
-        String referer = observed == null ? null : header(observed, "Referer");
-        String origin = observed == null ? null : header(observed, "Origin");
-        if (referer == null) referer = pageUrl == null ? web.getUrl() : pageUrl;
-        if (referer != null) values.put("Referer", referer);
-        if (origin == null && referer != null) {
-            String refererOrigin = SiteAddress.origin(referer);
-            String mediaOrigin = SiteAddress.origin(mediaUrl);
-            if (refererOrigin != null && !refererOrigin.equals(mediaOrigin)) origin = refererOrigin;
+        videoAttempts++;
+        if (videoAttempts >= 3 && videoAttempts % 3 == 0) {
+            tryCatalogFallback();
+            return;
         }
-        if (origin != null) values.put("Origin", origin);
-        return values;
+        queueCapture(1000);
     }
 
-    private static String header(Map<String, String> values, String name) {
-        for (Map.Entry<String, String> entry : values.entrySet()) {
-            if (entry.getKey().equalsIgnoreCase(name)) return entry.getValue();
-        }
-        return null;
-    }
-
-    private boolean sameOrigin(String url) {
-        String target = SiteAddress.origin(url);
-        return origin != null && target != null && origin.equals(target);
-    }
-
-    private static String unwrap(String raw) {
-        if (raw == null || raw.equals("null")) return null;
-        try {
-            Object value = new JSONTokener(raw).nextValue();
-            return value instanceof String ? (String) value : value instanceof JSONObject ? value.toString() : null;
-        } catch (Exception error) {
-            return raw;
-        }
-    }
-
-    private static String normalizeJson(String raw) {
-        return raw == null ? "" : raw.replace(" ", "");
+    /** A card may lead to a category, model or search catalogue rather than one video: show that catalogue. */
+    private void tryCatalogFallback() {
+        if (destroyed || handed || !detail) return;
+        web.evaluateJavascript(ChannelMedia.PLAYER_PRESENT, marker -> {
+            if (destroyed || handed || !detail) return;
+            if ("1".equals(JsonWire.unwrap(marker))) { queueCapture(1000); return; }
+            final int ticket = generation.get();
+            web.evaluateJavascript(scripts.scan(), value -> {
+                if (destroyed || handed || !detail || ticket != generation.get()) return;
+                ChannelData.Result<ChannelData.Scan> parsed = ChannelData.parseScan(JsonWire.unwrap(value));
+                if (!parsed.ok() || parsed.value.items.size() < 3) { queueCapture(1000); return; }
+                detail = false;
+                handed = false;
+                pageUrl = null;
+                videoAttempts = 0;
+                channelUrl = web.getUrl();
+                sniffer.fresh();
+                String page = SiteAddress.normalize(parsed.value.documentUrl);
+                if (page != null) loadedPages.add(page);
+                lastScan = parsed.value;
+                listener.onChannel(parsed.value, null, false);
+                scanStructure(ticket);
+            });
+        });
     }
 
     void pause() { web.onPause(); web.pauseTimers(); }

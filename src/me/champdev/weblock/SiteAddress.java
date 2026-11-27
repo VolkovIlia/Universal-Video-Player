@@ -54,6 +54,11 @@ final class SiteAddress {
         return uri.getScheme() + "://" + uri.getRawAuthority().toLowerCase(Locale.ROOT);
     }
 
+    static boolean sameOrigin(String origin, String url) {
+        String target = origin(url);
+        return origin != null && target != null && origin.equals(target);
+    }
+
     private static boolean hasWhitespace(String value) {
         for (int index = 0; index < value.length(); index++) {
             if (Character.isWhitespace(value.charAt(index))) return true;

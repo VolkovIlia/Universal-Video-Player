@@ -171,6 +171,12 @@ final class Sniffer {
 
     static final java.util.regex.Pattern MEDIA = java.util.regex.Pattern.compile("(?i)\\.(m3u8|mpd|flv|vtt|srt)$");
 
+    /** The MIME the native player needs: a DASH manifest, a live FLV, or an HLS playlist. */
+    static String mediaMime(Hit hit) {
+        if (hit.dash) return "application/dash+xml";
+        return path(hit.url).endsWith(".flv") ? "video/x-flv" : "application/x-mpegURL";
+    }
+
     static String path(String url) {
         java.util.regex.Matcher m = CARRIED.matcher(url);
         // not when the address itself is the stream (master.m3u8?ref=https://site): that query only says where it was asked from

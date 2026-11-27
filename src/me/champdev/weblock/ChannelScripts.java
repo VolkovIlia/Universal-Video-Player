@@ -35,8 +35,8 @@ final class ChannelScripts {
             "try{v.muted=true;}catch(e){}" +
             "var p=v.play&&v.play();if(p&&p.catch)p.catch(function(){});}" +
             "window.postMessage({fp:'play'},'*');" +
-            "var sels=['.mgp_playBtn','.vjs-big-play-button','#player .play'," +
-            "'button[aria-label*=play i]','[role=button][aria-label*=play i]'];" +
+            "var sels=['.vjs-big-play-button','button[aria-label*=play i]','button[title*=play i]'," +
+            "'[role=button][aria-label*=play i]','[class*=play-button i]'];" +
             "for(var i=0;i<sels.length;i++){" +
             "var b=document.querySelector(sels[i]);if(b){try{b.click();}catch(e){}}}" +
             "return JSON.stringify({ok:true});}catch(e){return JSON.stringify({ok:false});}})()";
@@ -58,7 +58,7 @@ final class ChannelScripts {
             if (index > 0) chain.append('}');
         }
         chain.append("if(!el){return JSON.stringify({found:false});}");
-        chain.append(actionBody(operation.interaction, input));
+        chain.append(actionBody(operation.interaction, input != null ? input : operation.value));
         chain.append("return JSON.stringify({found:true});})()");
         return chain.toString();
     }

@@ -18,7 +18,7 @@ final class ChannelData {
     static final int MAX_PAYLOAD_BYTES = 2 * 1024 * 1024;
     private static final int MAX_ITEMS = 1000;
     private static final int MAX_CANDIDATES = 16;
-    private static final int MAX_OPERATIONS = 100;
+    private static final int MAX_OPERATIONS = 300;
 
     enum Kind { CATEGORY, TAG, FILTER, SORT, SEARCH, PAGINATION }
     enum Interaction { CLICK, TYPE_AND_SUBMIT, SELECT, TOGGLE, SCROLL }
@@ -53,14 +53,14 @@ final class ChannelData {
     }
 
     static final class Operation {
-        final String id, url, label;
+        final String id, url, label, value;
         final Kind kind;
         final Locator locator, opener;
         final Interaction interaction;
         final long timeoutMs;
 
         Operation(String id, Kind kind, Locator locator, String url, Interaction interaction,
-                  long timeoutMs, String label, Locator opener) {
+                  long timeoutMs, String label, Locator opener, String value) {
             this.id = id;
             this.kind = kind;
             this.locator = locator;
@@ -69,6 +69,7 @@ final class ChannelData {
             this.timeoutMs = timeoutMs;
             this.label = label;
             this.opener = opener;
+            this.value = value;
         }
     }
 
@@ -76,9 +77,10 @@ final class ChannelData {
         final String localId, id, title, pageUrl, posterUrl;
         final long durationSeconds;
         final List<String> tags;
+        boolean catalog;
 
         Item(String localId, String id, String title, String pageUrl, String posterUrl,
-             long durationSeconds, List<String> tags) {
+             long durationSeconds, List<String> tags, boolean catalog) {
             this.localId = localId;
             this.id = id;
             this.title = title;
@@ -86,6 +88,7 @@ final class ChannelData {
             this.posterUrl = posterUrl;
             this.durationSeconds = durationSeconds;
             this.tags = tags;
+            this.catalog = catalog;
         }
     }
 
@@ -97,6 +100,21 @@ final class ChannelData {
             this.documentUrl = documentUrl;
             this.items = items;
         }
+    }
+
+    static boolean sameItems(Scan left, Scan right) {
+        if (left == null || right == null || left.items.size() != right.items.size()) return false;
+        if (left.items.isEmpty()) return true;
+        return left.items.get(0).pageUrl.equals(right.items.get(0).pageUrl)
+            && left.items.get(left.items.size() - 1).pageUrl
+            .equals(right.items.get(right.items.size() - 1).pageUrl);
+    }
+
+    static String contentKey(Item item) {
+        String title = item.title.replaceAll("\\s+", " ").trim().toLowerCase(Locale.ROOT);
+        if (item.durationSeconds >= 0) return title + "|d:" + item.durationSeconds;
+        if (item.posterUrl != null) return title + "|p:" + item.posterUrl.replaceAll("[?#].*$", "");
+        return title + "|u:" + item.pageUrl;
     }
 
     static final class Structure {
@@ -131,13 +149,36 @@ final class ChannelData {
         List<Item> items = new ArrayList<>();
         Set<String> pages = new HashSet<>();
         Set<String> ids = new HashSet<>();
+        Set<String> content = new HashSet<>();
         for (int index = 0; array != null && index < Math.min(array.length(), MAX_ITEMS); index++) {
             JSONObject value = array.optJSONObject(index);
             if (value == null) continue;
             Item item = item(value, pages, ids);
-            if (item != null) items.add(item);
+            if (item != null && sameSite(item.pageUrl, url) &&
+                !SiteAddress.normalize(item.pageUrl).equals(SiteAddress.normalize(url)) &&
+                content.add(contentKey(item))) {
+                items.add(item);
+            }
         }
         return ok(new Scan(url, items));
+    }
+
+    private static boolean sameSite(String pageUrl, String documentUrl) {
+        String left = host(pageUrl);
+        String right = host(documentUrl);
+        if (left == null || right == null) return false;
+        if (left.equals(right)) return true;
+        if (left.indexOf('.') < 0 || right.indexOf('.') < 0) return false;
+        return left.endsWith('.' + right) || right.endsWith('.' + left);
+    }
+
+    private static String host(String value) {
+        try {
+            String host = new URI(value).getHost();
+            return host == null ? null : host.toLowerCase(Locale.ROOT).replaceFirst("^www\\.", "");
+        } catch (Exception ignored) {
+            return null;
+        }
     }
 
     static Result<Structure> parseStructure(String raw) {
@@ -158,7 +199,7 @@ final class ChannelData {
         Locator opener = searchOperation == null ? null : locator(search.optJSONObject("opener"));
         if (opener != null) searchOperation = new Operation(searchOperation.id, searchOperation.kind,
             searchOperation.locator, searchOperation.url, searchOperation.interaction,
-            searchOperation.timeoutMs, searchOperation.label, opener);
+            searchOperation.timeoutMs, searchOperation.label, opener, searchOperation.value);
         JSONObject pagination = json.optJSONObject("pagination");
         Operation page = operation(pagination, Kind.PAGINATION);
         if (pagination != null && page == null) return fail("pagination operation is malformed");
@@ -177,7 +218,7 @@ final class ChannelData {
         String localId = base;
         for (int suffix = 2; !ids.add(localId); suffix++) localId = base + "-" + suffix;
         return new Item(localId, text(json, "id"), title, pageUrl, poster, duration,
-            strings(json.optJSONArray("tags"), 30, 80));
+            strings(json.optJSONArray("tags"), 30, 80), json.optBoolean("catalog", false));
     }
 
     private static boolean confident(JSONObject evidence, String pageUrl, String poster, long duration) {
@@ -186,6 +227,7 @@ final class ChannelData {
             return (poster != null ? 0.20 : 0.0) + 0.15 + 0.15
                 + (video ? 0.10 : 0.0) + (duration >= 0 ? 0.05 : 0.0) >= 0.55;
         }
+        if (evidence.optBoolean("actionLike", false)) return false;
         double score = (evidence.optBoolean("repeatedInGroup") ? 0.20 : 0)
             + (evidence.optBoolean("hasPoster", poster != null) ? 0.20 : 0)
             + (evidence.optBoolean("hasTitle", true) ? 0.15 : 0)
@@ -201,7 +243,7 @@ final class ChannelData {
         boolean media = evidence.optBoolean("hasMediaMetadata") || evidence.optBoolean("videoLikeUrl")
             || evidence.optBoolean("hasDuration");
         int group = Math.max(1, evidence.optInt("groupSize", 1));
-        return !evidence.optBoolean("invalidUrl") && score >= 0.55 && (group >= 3 || media);
+        return !evidence.optBoolean("invalidUrl") && score >= 0.50 && (group >= 2 || media);
     }
 
     private static List<Operation> operations(JSONArray array, Kind expected) {
@@ -237,8 +279,9 @@ final class ChannelData {
         if (id == null || kind == null || interaction == null || (target == null && url == null)
             || (expected != null && kind != expected) || timeout < 1 || timeout > 120_000) return null;
         String label = trimmed(text(json, "label"), 120);
+        String value = trimmed(text(json, "value"), 500);
         return new Operation(id, kind, target, url, interaction, timeout,
-            label == null ? id : label, null);
+            label == null ? id : label, null, value);
     }
 
     private static Locator locator(JSONObject json) {

@@ -82,6 +82,22 @@ public class ChannelDataTest {
         check("tag", parsed.value.items.get(0).tags.get(0), "tag-one");
         check("local id", parsed.value.items.get(0).localId, "a");
 
+        ChannelData.Result<ChannelData.Scan> external = ChannelData.parseScan(scan(
+            item("keep", "Keep", "https://fixture.test/watch/keep", strong),
+            item("ad", "Ad", "https://ads.test/watch/ad", strong),
+            item("self", "Site", "https://fixture.test/", strong)
+        ));
+        check("external and self items rejected",
+            external.ok() && external.value.items.size() == 1, true);
+        check("kept own item", external.value.items.get(0).pageUrl,
+            "https://fixture.test/watch/keep");
+
+        ChannelData.Result<ChannelData.Scan> duplicates = ChannelData.parseScan(scan(
+            item("one", "Same video", "https://fixture.test/watch/one", strong),
+            item("two", "Same video", "https://fixture.test/watch/two", strong)
+        ));
+        check("same content deduplicated", duplicates.ok() && duplicates.value.items.size() == 1, true);
+
         ChannelData.Result<ChannelData.Scan> weak = ChannelData.parseScan(scan(
             item("weak", "Weak", "https://fixture.test/watch/weak", evidence(1, false, false, false))
         ));

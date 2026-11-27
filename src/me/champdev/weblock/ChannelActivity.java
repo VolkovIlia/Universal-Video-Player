@@ -25,11 +25,16 @@ public class ChannelActivity extends Activity implements ChannelWebView.Listener
     private final List<ChannelData.Item> items = new ArrayList<>();
     private boolean paginationEnded;
     private final LinkedList<String> history = new LinkedList<>();
+    private ChannelData.Item openedItem;
+    private int sourceRefreshes;
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
         WebView web = new WebView(new android.view.ContextThemeWrapper(
             getApplicationContext(), R.style.AppTheme));
+        web.setFocusable(false);
+        web.setFocusableInTouchMode(false);
+        web.setDescendantFocusability(android.view.ViewGroup.FOCUS_BLOCK_DESCENDANTS);
         try {
             ChannelScripts scripts = new ChannelScripts(getAssets());
             engine = new ChannelWebView(web, scripts, this);
@@ -71,6 +76,8 @@ public class ChannelActivity extends Activity implements ChannelWebView.Listener
         items.clear();
         paginationEnded = false;
         history.clear();
+        openedItem = null;
+        sourceRefreshes = 0;
         ChannelSites.remember(normalized);
         screen.setAddress(normalized);
         screen.resetChannel();
@@ -79,6 +86,7 @@ public class ChannelActivity extends Activity implements ChannelWebView.Listener
 
     private void search(String query) {
         if (engine == null) return;
+        if (query != null && !query.trim().isEmpty() && currentUrl != null) history.push(currentUrl);
         paginationEnded = false;
         engine.search(query, "На этом сайте не найдено поле поиска");
     }
@@ -115,7 +123,13 @@ public class ChannelActivity extends Activity implements ChannelWebView.Listener
 
     private void openItem(ChannelData.Item item) {
         if (engine == null || item == null) return;
-        screen.setLoading("Ищу видео…");
+        openedItem = item;
+        sourceRefreshes = 0;
+        requestItem(item, "Ищу видео…");
+    }
+
+    private void requestItem(ChannelData.Item item, String status) {
+        screen.showOpening(status);
         engine.openItem(item);
     }
 
@@ -125,21 +139,42 @@ public class ChannelActivity extends Activity implements ChannelWebView.Listener
     }
 
     @Override public void onChannel(ChannelData.Scan scan, ChannelData.Structure structure, boolean append) {
+        ChannelCatalogTypes.apply(scan.items);
+        String previousUrl = currentUrl;
+        screen.hideOpening();
         currentUrl = scan.documentUrl;
+        if (!append && openedItem != null && currentUrl.equals(SiteAddress.normalize(openedItem.pageUrl))
+            && previousUrl != null && !previousUrl.equals(currentUrl)) {
+            openedItem.catalog = true;
+            ChannelCatalogTypes.remember(openedItem.pageUrl);
+            history.push(previousUrl);
+            openedItem = null;
+        }
+        if (!append) screen.setAddress(currentUrl);
         lastError = null;
         if (!append) items.clear();
         java.util.Set<String> seen = new java.util.HashSet<>();
-        for (ChannelData.Item old : items) seen.add(old.pageUrl);
+        java.util.Set<String> content = new java.util.HashSet<>();
+        for (ChannelData.Item old : items) {
+            seen.add(old.pageUrl);
+            content.add(ChannelData.contentKey(old));
+        }
         for (ChannelData.Item item : scan.items) {
-            if (seen.add(item.pageUrl)) items.add(item);
+            if (seen.add(item.pageUrl) && content.add(ChannelData.contentKey(item))) items.add(item);
         }
         ChannelData.Scan merged = new ChannelData.Scan(scan.documentUrl, new ArrayList<>(items));
+        if (append && structure != null && structure.pagination != null) paginationEnded = false;
         boolean hasMore = !paginationEnded && structure != null && structure.pagination != null;
         screen.setChannel(merged, structure, hasMore, append);
     }
 
     @Override public void onPaginationLoading() {
         screen.setLoadingMore();
+    }
+
+    @Override public void onStructureChanged() {
+        Toast.makeText(this, "Структура сайта изменилась — управление каналом обновлено",
+            Toast.LENGTH_SHORT).show();
     }
 
     @Override public void onPaginationEnd() {
@@ -153,11 +188,12 @@ public class ChannelActivity extends Activity implements ChannelWebView.Listener
 
     @Override public void onVideo(String url, boolean dash, String mime,
                                   Map<String, String> headers, String title,
-                                  List<String> subtitles) {
+                                  List<String> subtitles, String qualities) {
         if (playerOpen) return;
         playerOpen = true;
         Intent player = PlayerActivity.open(this, url, dash, headers, subtitles, title)
             .putExtra("noCookie", true)
+            .putExtra("qualities", qualities == null ? "" : qualities)
             .putExtra("forceMime", mime == null ? "" : mime);
         startActivityForResult(player, REQ_PLAY);
     }
@@ -171,7 +207,21 @@ public class ChannelActivity extends Activity implements ChannelWebView.Listener
         super.onActivityResult(requestCode, resultCode, data);
         if (requestCode != REQ_PLAY) return;
         playerOpen = false;
-        screen.clearLoading();
+        if (resultCode == PlayerActivity.RESULT_SOURCE_RETRY && openedItem != null && sourceRefreshes < 4) {
+            sourceRefreshes++;
+            requestItem(openedItem, sourceRefreshes == 1 ? "Обновляю видео…" : "Пробую другой источник…");
+            return;
+        }
+        screen.hideOpening();
+        if (resultCode == PlayerActivity.RESULT_SOURCE_RETRY) {
+            openedItem = null;
+            sourceRefreshes = 0;
+            screen.setError("Не удалось открыть видео. Выберите его ещё раз.");
+            return;
+        }
+        openedItem = null;
+        sourceRefreshes = 0;
+        screen.ensureFocusNow();
     }
 
     @Override protected void onPause() {
@@ -184,7 +234,39 @@ public class ChannelActivity extends Activity implements ChannelWebView.Listener
         if (engine != null) engine.resume();
     }
 
+    @Override public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus && screen != null) screen.ensureFocusNow();
+    }
+
+    @Override public boolean dispatchKeyEvent(android.view.KeyEvent event) {
+        if (event.getAction() == android.view.KeyEvent.ACTION_DOWN && screen != null) {
+            switch (event.getKeyCode()) {
+                case android.view.KeyEvent.KEYCODE_DPAD_UP:
+                case android.view.KeyEvent.KEYCODE_DPAD_DOWN:
+                case android.view.KeyEvent.KEYCODE_DPAD_LEFT:
+                case android.view.KeyEvent.KEYCODE_DPAD_RIGHT:
+                case android.view.KeyEvent.KEYCODE_DPAD_CENTER:
+                case android.view.KeyEvent.KEYCODE_ENTER:
+                    screen.ensureFocusNow();
+                    break;
+                default:
+                    break;
+            }
+        }
+        return super.dispatchKeyEvent(event);
+    }
+
     @Override public void onBackPressed() {
+        if (openedItem != null) {   // the item is still opening: return to the channel, not out of it
+            openedItem = null;
+            sourceRefreshes = 0;
+            if (currentUrl != null) {
+                screen.setLoading("Возвращаюсь…");
+                engine.open(currentUrl, origin);
+            }
+            return;
+        }
         if (!history.isEmpty()) {
             String previous = history.pop();
             items.clear();

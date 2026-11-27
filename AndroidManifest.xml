@@ -17,17 +17,17 @@
 
     <application android:name=".App" android:label="AnantPlay" android:icon="@mipmap/ic_launcher" android:banner="@drawable/banner"
         android:theme="@style/AppTheme" android:largeHeap="true" android:usesCleartextTraffic="true" android:supportsRtl="true" android:extractNativeLibs="true">
-        <activity android:name=".ChannelActivity" android:exported="true"
-            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|uiMode"
-            android:windowSoftInputMode="adjustResize">
+        <activity android:name=".Home" android:exported="true"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|uiMode">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN"/>
                 <category android:name="android.intent.category.LAUNCHER"/>
                 <category android:name="android.intent.category.LEANBACK_LAUNCHER"/>
             </intent-filter>
         </activity>
-        <activity android:name=".Home" android:exported="false"
-            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|uiMode"/>
+        <activity android:name=".ChannelActivity" android:exported="false"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|uiMode"
+            android:windowSoftInputMode="adjustResize"/>
         <activity android:name=".SourcesActivity" android:exported="false"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|uiMode"/>
         <activity android:name=".PlatformActivity" android:exported="false"

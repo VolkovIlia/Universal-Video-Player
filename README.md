@@ -54,7 +54,7 @@ warp/build.sh   # WARP helper (Go, Android NDK)
 ./build.sh      # Android SDK 34, JDK 17+
 ```
 
-Details in the [build guide](https://anantplay.github.io/android/build.html).
+Details in the [build guide](https://anantplay.github.io/android/build.html). ADB startup and device checks: [docs/adb.md](docs/adb.md).
 
 ## Support
 

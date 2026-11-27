@@ -3,6 +3,7 @@ package me.champdev.weblock;
 import android.app.Activity;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.StateListDrawable;
 import android.text.InputType;
 import android.view.Gravity;
 import android.view.View;
@@ -48,6 +49,10 @@ final class ChannelScreen {
     private boolean busy;
     private boolean hasMore, loadingMore, paginationEnded, paginationFailed;
     private int savedScroll;
+    private View initialFocus, opening;
+    private ChannelGrid grid;
+    private boolean forceFocus;
+    private String focusedKey;
 
     ChannelScreen(Activity activity, android.webkit.WebView web, Actions actions) {
         this.activity = activity;
@@ -59,22 +64,23 @@ final class ChannelScreen {
         scroller = new ScrollView(activity);
         scroller.setFillViewport(true);
         scroller.setBackgroundColor(Home.BG);
+        scroller.setFocusable(false);
         content = new LinearLayout(activity);
         content.setOrientation(LinearLayout.VERTICAL);
+        content.setFocusable(false);
         content.setPadding(pad, dp(App.tv ? 28 : 14), pad, dp(32));
         scroller.addView(content);
         root.addView(scroller, new FrameLayout.LayoutParams(-1, -1));
-        scroller.setOnScrollChangeListener((v, x, y, oldX, oldY) -> {
-            android.view.View child = scroller.getChildAt(0);
-            if (child == null) return;
-            if (hasMore && !loadingMore && !paginationFailed && !busy && scan != null &&
-                y + scroller.getHeight() >= child.getBottom() - dp(700)) {
-                actions.loadMore();
-            }
-        });
+        scroller.setOnScrollChangeListener((v, x, y, oldX, oldY) -> prefetch());
         address = field("pornhub.com или sxyprn.net");
         address.setSingleLine(true);
         address.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+        grid = new ChannelGrid(activity, new ChannelGrid.Actions() {
+            @Override public void open(ChannelData.Item item) { actions.openItem(item); }
+            @Override public void focused(String key) { focusedKey = key; }
+            @Override public void prefetch() { ChannelScreen.this.prefetch(); }
+            @Override public void loadMore() { actions.loadMore(); }
+        });
         build();
     }
 
@@ -95,11 +101,7 @@ final class ChannelScreen {
         build();
     }
 
-    void clearOperations() {
-        activeId = null;
-        build();
-    }
-
+    void clearOperations() { activeId = null; build(); }
     void setAddress(String value) { if (value != null) address.setText(value); }
 
     void setRecents(List<String> values) {
@@ -109,15 +111,26 @@ final class ChannelScreen {
     }
 
     void setLoading(String message) {
-        status = message;
+        hideOpening(); status = message;
         busy = true;
         error = null;
         savedScroll = scroller.getScrollY();
         build();
     }
 
+    void showOpening(String message) {
+        hideOpening(); scroller.setVisibility(View.INVISIBLE);
+        opening = ChannelOpening.create(activity, message);
+        root.addView(opening, new FrameLayout.LayoutParams(-1, -1)); opening.requestFocus();
+    }
+
+    void hideOpening() {
+        if (opening == null) return;
+        root.removeView(opening); opening = null; scroller.setVisibility(View.VISIBLE);
+    }
+
     void setError(String message) {
-        error = message;
+        hideOpening(); error = message;
         status = null;
         busy = false;
         loadingMore = false;
@@ -127,20 +140,33 @@ final class ChannelScreen {
     }
 
     void setChannel(ChannelData.Scan value, ChannelData.Structure shape, boolean more, boolean append) {
+        int before = scan == null ? 0 : scan.items.size();
         boolean sameList = scan != null && scan.documentUrl != null
-            && scan.documentUrl.equals(value.documentUrl) && scan.items.size() == value.items.size();
-        if (!append && !sameList) savedScroll = 0;
-        else savedScroll = scroller.getScrollY();
-        scan = value;
-        structure = shape;
-        hasMore = more;
-        paginationEnded = shape != null && !more;
-        loadingMore = false;
-        paginationFailed = false;
-        paginationError = null;
-        error = null;
-        status = null;
-        busy = false;
+            && scan.documentUrl.equals(value.documentUrl) && ChannelData.sameItems(scan, value);
+        boolean sameStructure = shape != null && shape == structure;
+        if (!append && sameStructure && scan != null && grid != null && !busy
+            && grid.view().getParent() != null) {
+            scan = value; hasMore = more;
+            paginationEnded = shape == null || !more; loadingMore = false;
+            paginationFailed = false; paginationError = null; error = null; status = null; busy = false;
+            if (!sameList) {
+                savedScroll = 0; forceFocus = true; focusedKey = null;
+                grid.reset(value, gridState());
+                scroller.post(() -> { scroller.scrollTo(0, 0); ensureFocus(); prefetch(); });
+            }
+            return;
+        }
+        savedScroll = !append && !sameList ? 0 : scroller.getScrollY();
+        scan = value; structure = shape; hasMore = more;
+        paginationEnded = shape != null && !more; loadingMore = false;
+        paginationFailed = false; paginationError = null; error = null; status = null; busy = false;
+        if (!append && !sameList) { forceFocus = true; focusedKey = null; }
+        if (append && before > 0 && grid != null) {
+            if (value.items.size() > before) grid.append(value, gridState());
+            else grid.pager(gridState(), value.items.size());
+            scroller.post(() -> { scroller.scrollTo(0, savedScroll); ensureFocus(); prefetch(); });
+            return;
+        }
         build();
     }
 
@@ -149,7 +175,8 @@ final class ChannelScreen {
         paginationFailed = false;
         paginationError = null;
         savedScroll = scroller.getScrollY();
-        build();
+        if (scan != null && grid != null && !busy) grid.pager(gridState(), scan.items.size());
+        else build();
     }
 
     void setPaginationEnd() {
@@ -159,7 +186,8 @@ final class ChannelScreen {
         paginationFailed = false;
         paginationError = null;
         savedScroll = scroller.getScrollY();
-        build();
+        if (scan != null && grid != null && !busy) grid.pager(gridState(), scan.items.size());
+        else build();
     }
 
     void setPaginationError(String message) {
@@ -168,41 +196,57 @@ final class ChannelScreen {
         paginationFailed = true;
         paginationError = message;
         savedScroll = scroller.getScrollY();
-        build();
+        if (scan != null && grid != null && !busy) grid.pager(gridState(), scan.items.size());
+        else build();
     }
 
-    void clearLoading() {
-        busy = false;
-        status = null;
-        savedScroll = scroller.getScrollY();
-        build();
+    private ChannelGrid.State gridState() {
+        return new ChannelGrid.State(loadingMore, paginationFailed, paginationError,
+            paginationEnded, hasMore);
     }
 
     void focusAddress() {
-        scroller.post(() -> {
-            scroller.scrollTo(0, 0);
-            address.requestFocus();
-            address.postDelayed(() -> {
-                android.view.inputmethod.InputMethodManager input =
-                    (android.view.inputmethod.InputMethodManager) activity.getSystemService(
-                        android.content.Context.INPUT_METHOD_SERVICE);
-                if (input != null) input.showSoftInput(address, 0);
-            }, 150);
-        });
+        ChannelFocus.focusAddress(activity, scroller, address);
+    }
+
+    void ensureFocusNow() {
+        if (App.tv) ensureFocus();
     }
 
     private void build() {
+        initialFocus = null;
         content.removeAllViews();
         content.addView(header());
         content.addView(addressCard());
         if (recents.size() > 0 && scan == null) content.addView(recentCard());
         if (busy) content.addView(loadingCard());
         if (error != null) content.addView(errorCard());
-        if (scan != null) {
+        if (scan != null && !busy) {
             content.addView(toolbar());
-            content.addView(grid());
+            grid.reset(scan, gridState());
+            content.addView(grid.view());
+            initialFocus = grid.firstFocusable();
         }
-        scroller.post(() -> scroller.scrollTo(0, savedScroll));
+        if (App.tv && initialFocus == null) initialFocus = ChannelFocus.findFocusable(content);
+        scroller.post(() -> {
+            scroller.scrollTo(0, savedScroll);
+            ensureFocus();
+            prefetch();
+        });
+    }
+
+    private void prefetch() {
+        ChannelPager.prefetch(scroller, hasMore && !loadingMore && !paginationFailed &&
+            !busy && scan != null, actions::loadMore);
+    }
+
+    private void ensureFocus() {
+        if (!App.tv || opening != null) return;
+        View focused = scroller.findFocus();
+        if (!forceFocus && focused != null && ChannelFocus.inside(content, focused)) return;
+        View remembered = forceFocus ? null : ChannelFocus.findByTag(content, focusedKey);
+        if (remembered != null && remembered.requestFocus()) return;
+        forceFocus = ChannelFocus.ensure(scroller, content, initialFocus, address, forceFocus);
     }
 
     private View header() {
@@ -252,6 +296,7 @@ final class ChannelScreen {
             App.tv ? 0 : -1, -2, App.tv ? 1 : 0));
         TextView go = action("Открыть канал", true);
         go.setOnClickListener(v -> submitAddress());
+        if (scan == null && initialFocus == null) initialFocus = go;
         LinearLayout.LayoutParams gp = new LinearLayout.LayoutParams(
             App.tv ? -2 : -1, dp(48));
         if (App.tv) gp.leftMargin = dp(10); else gp.topMargin = dp(10);
@@ -265,7 +310,7 @@ final class ChannelScreen {
             setError("Введите адрес вида pornhub.com или https://sxyprn.net");
             return;
         }
-        hideKeyboard(address);
+        ChannelFocus.hideKeyboard(activity, address);
         actions.openAddress(value);
     }
 
@@ -273,7 +318,7 @@ final class ChannelScreen {
         LinearLayout box = new LinearLayout(activity);
         box.setOrientation(LinearLayout.VERTICAL);
         box.setPadding(0, dp(14), 0, 0);
-        box.addView(label("Недавние каналы"));
+        box.addView(ChannelCards.sectionLabel(activity, "Недавние каналы"));
         HorizontalScrollView row = horizontal();
         LinearLayout values = new LinearLayout(activity);
         for (String url : recents) {
@@ -366,27 +411,21 @@ final class ChannelScreen {
 
     private void submitSearch() {
         if (search == null) return;
-        hideKeyboard(search);
+        ChannelFocus.hideKeyboard(activity, search);
         actions.search(search.getText().toString());
-    }
-
-    private void hideKeyboard(View view) {
-        android.view.inputmethod.InputMethodManager input =
-            (android.view.inputmethod.InputMethodManager) activity.getSystemService(
-                android.content.Context.INPUT_METHOD_SERVICE);
-        if (input != null) input.hideSoftInputFromWindow(view.getWindowToken(), 0);
     }
 
     private void addOperations(LinearLayout box, String title, List<ChannelData.Operation> values,
                                String prefix) {
         if (values == null || values.isEmpty()) return;
-        box.addView(label(title));
+        box.addView(ChannelCards.sectionLabel(activity, title));
         HorizontalScrollView row = horizontal();
         LinearLayout chips = new LinearLayout(activity);
         for (ChannelData.Operation operation : values) {
             String label = operation.label == null ? operation.id : operation.label;
             TextView chip = action((prefix == null ? "" : prefix) + label,
                 operation.id.equals(activeId));
+            if (initialFocus == null) initialFocus = chip;
             chip.setOnClickListener(v -> {
                 activeId = operation.id;
                 build();
@@ -398,52 +437,18 @@ final class ChannelScreen {
         box.addView(row);
     }
 
-    private View grid() {
-        LinearLayout grid = new LinearLayout(activity);
-        grid.setOrientation(LinearLayout.VERTICAL);
-        grid.setPadding(0, dp(10), 0, 0);
-        int columns = App.tv ? 4 : 2;
-        int gap = dp(12);
-        int width = activity.getResources().getDisplayMetrics().widthPixels - 2 * pad;
-        int cell = Math.max(dp(140), (width - gap * (columns - 1)) / columns);
-        LinearLayout row = null;
-        int count = scan.items.size();
-        for (int index = 0; index < count; index++) {
-            if (row == null || index % columns == 0) {
-                row = new LinearLayout(activity);
-                row.setClipChildren(false);
-                LinearLayout.LayoutParams rp = new LinearLayout.LayoutParams(-1, -2);
-                rp.bottomMargin = gap;
-                grid.addView(row, rp);
-            }
-            ChannelData.Item item = scan.items.get(index);
-            View card = ChannelCards.create(activity, item, cell,
-                scan.documentUrl, () -> actions.openItem(item));
-            LinearLayout.LayoutParams cp = new LinearLayout.LayoutParams(cell, -2);
-            if (index % columns != columns - 1) cp.rightMargin = gap;
-            row.addView(card, cp);
-        }
-        grid.addView(ChannelPager.footer(activity, loadingMore, paginationFailed, paginationError,
-            paginationEnded, hasMore, count, () -> {
-                paginationFailed = false;
-                actions.loadMore();
-            }));
-        return grid;
-    }
-
-    private View label(String value) {
-        TextView view = text(value, App.tv ? 14 : 12, Home.MUTED, true);
-        view.setPadding(0, dp(12), 0, dp(6));
-        return view;
-    }
-
     private TextView action(String value, boolean primary) {
         TextView view = text(value, App.tv ? 15 : 13, primary ? Home.BG : Home.TEXT, true);
         view.setGravity(Gravity.CENTER);
         view.setSingleLine(true);
         view.setPadding(dp(14), dp(9), dp(14), dp(9));
         view.setMinHeight(dp(44));
-        view.setBackground(background(primary ? Home.ACCENT : Home.CARD, 10, true));
+        StateListDrawable states = new StateListDrawable();
+        GradientDrawable focused = background(Home.CARD_HI, 10, false);
+        focused.setStroke(dp(2), Home.ACCENT);
+        states.addState(new int[]{android.R.attr.state_focused}, focused);
+        states.addState(new int[0], background(primary ? Home.ACCENT : Home.CARD, 10, true));
+        view.setBackground(states);
         view.setFocusable(true);
         view.setClickable(true);
         return view;
@@ -472,6 +477,8 @@ final class ChannelScreen {
         HorizontalScrollView row = new HorizontalScrollView(activity);
         row.setHorizontalScrollBarEnabled(false);
         row.setClipToPadding(false);
+        row.setFocusable(false);
+        row.setFocusableInTouchMode(false);
         return row;
     }
 

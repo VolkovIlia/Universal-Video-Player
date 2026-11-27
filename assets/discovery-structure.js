@@ -24,29 +24,33 @@ const uniqueOperations = (operations) => {
     return result;
 };
 const currentPath = location.pathname;
-const blockedCategoryUrl = (parsed) => parsed.origin !== location.origin ||
+const blockedCategoryUrl = (parsed, inNav) => parsed.origin !== location.origin ||
     parsed.pathname === '/' || currentPath === parsed.pathname ||
-    currentPath.startsWith(parsed.pathname + '/') || videoLike(parsed) || NAV_PATH.test(parsed.pathname) ||
-    AD_PATH.test(parsed.pathname) || PAGE_LINK.test(parsed.pathname + parsed.search) ||
-    SOCIAL_HOST.test(parsed.hostname);
+    currentPath.startsWith(parsed.pathname + '/') || (!inNav && videoLike(parsed)) ||
+    NAV_PATH.test(parsed.pathname) || AD_PATH.test(parsed.pathname) ||
+    PAGE_LINK.test(parsed.pathname + parsed.search) || SOCIAL_HOST.test(parsed.hostname);
 const repeatedCategoryShape = (parsed, shapeCounts) => {
     const path = shape(parsed);
     return shapeCounts[path] >= 3 ||
         /categor|genre|tag|collection|section|channel|rubric|theme/i.test(path);
 };
 const categoryUrlRejected = (url, parsed, inNav, shapeCounts, grouped) => url === canonical(location.href) ||
-    blockedCategoryUrl(parsed) || (!inNav && !grouped && !repeatedCategoryShape(parsed, shapeCounts));
+    blockedCategoryUrl(parsed, inNav) || (!inNav && !grouped && !repeatedCategoryShape(parsed, shapeCounts));
 const tagLike = (parsed) => !!parsed &&
     (/\/tags?(\/|$)/i.test(parsed.pathname) || /[?&](tag|tags)=/i.test(parsed.search));
+const profileLike = (parsed) => !!parsed &&
+    (/(^|\/)(users?|profiles?|authors?|members?|models?|people|u)(\/|$)/i.test(parsed.pathname) ||
+    /[?&](user|author|model|profile)=/i.test(parsed.search));
 const cleanLabel = (raw) => String(raw || '').trim()
     .replace(/^(?:null|undefined|NaN)+/i, '')
     .replace(/^#/, '')
     .replace(/\d[\d,.]*\s*(?:videos?|роликов?|видео|clips?)\b.*$/i, '')
     .trim();
 const isTagLink = (link) => tagLike(link.parsed) ||
-    textOf(link.el, 80).trim().charAt(0) === '#' || !!closest(link.el, '.htag_el');
-const isModelLink = (element) => !!element.querySelector('.top_sub_el_ps,.top_sub_el') ||
-    !!closest(element, '.top_sub_el_ps,.top_sub_el');
+    textOf(link.el, 80).trim().charAt(0) === '#';
+const isPaginationLink = (element) =>
+    !!closest(element, '[rel~="next" i],[rel~="prev" i],[class*="pagination" i],[aria-label*="pagination" i]') ||
+    /^(?:next|prev(?:ious)?)\s*page\b/i.test(textOf(element, 80));
 const tagOperation = (element, url) => {
     if (!displayed(element) || !url) return null;
     const label = cleanLabel(textOf(element, 80));
@@ -60,7 +64,8 @@ const buildTags = (links) => {
     const tags = [];
     const seen = {};
     links.forEach((link) => {
-        if (tags.length >= 50 || !link.internal || !isTagLink(link) || isModelLink(link.el)) return;
+        if (tags.length >= 200 || !link.internal || !isTagLink(link) ||
+            isPaginationLink(link.el)) return;
         if (videoLike(link.parsed) || AD_PATH.test(link.parsed.pathname) ||
             SOCIAL_HOST.test(link.parsed.hostname) || seen[link.url]) return;
         const operation = tagOperation(link.el, link.url);
@@ -87,12 +92,17 @@ const categoryOperation = (element, url, parsed, inNav, shapeCounts, grouped) =>
 const buildCategories = (links, buttons) => {
     const shapeCounts = {};
     const parentCounts = new Map();
+    const candidates = [];
     links.forEach((link) => {
-        if (!link.internal || videoLike(link.parsed) || isTagLink(link) || isModelLink(link.el) ||
+        const inNav = !!closest(link.el, 'nav,header,[role=navigation],[role=menubar],' +
+            '[role=tablist],[aria-label*="breadcrumb" i],.breadcrumb');
+        if (!link.internal || (!inNav && videoLike(link.parsed)) || isTagLink(link) ||
+            profileLike(link.parsed) || isPaginationLink(link.el) || closest(link.el, 'article') ||
             NAV_PATH.test(link.parsed.pathname)) return;
         if (PAGE_LINK.test(link.parsed.pathname + link.parsed.search) ||
             AD_PATH.test(link.parsed.pathname) || SOCIAL_HOST.test(link.parsed.hostname)) return;
         if (!displayed(link.el) || /^\d{1,3}$/.test(textOf(link.el, 80))) return;
+        candidates.push(link);
         const path = shape(link.parsed);
         shapeCounts[path] = (shapeCounts[path] || 0) + 1;
         const parent = link.el.parentElement;
@@ -101,7 +111,7 @@ const buildCategories = (links, buttons) => {
     const categories = [];
     const seen = {};
     const consider = (element, url, parsed, inNav) => {
-        if (categories.length >= 50) return;
+        if (categories.length >= 200) return;
         if (url && seen[url]) return;
         const parent = element.parentElement;
         const grouped = !!parent && (parentCounts.get(parent) || 0) >= 3;
@@ -110,7 +120,7 @@ const buildCategories = (links, buttons) => {
         if (url) seen[url] = true;
         categories.push(operation);
     };
-    links.forEach((link) => consider(link.el, link.url, link.parsed, !!closest(link.el,
+    candidates.forEach((link) => consider(link.el, link.url, link.parsed, !!closest(link.el,
         'nav,header,[role=navigation],[role=menubar],[role=tablist],' +
         '[aria-label*="breadcrumb" i],.breadcrumb')));
     buttons.forEach((button) => consider(button.el, null, null, !!closest(button.el,
@@ -134,28 +144,41 @@ const visibleFilterHost = (element) => {
     if (parent && displayed(parent) && !displayed(element)) return parent;
     return element;
 };
+const filterWords = /filter|filters|sort|сортир|фильтр/i;
+const filterLinkHost = (element) => !closest(element, 'form[role="search"],[role="search"]') && (!!closest(element,
+    'form,[role="group"],[aria-label*="filter" i],[aria-label*="sort" i],' +
+    '[class*="filter" i],[class*="sort" i]') ||
+    /[?&](filter|filters|sort|order|genre|year|quality|lang|language)=/i.test(element.href || ''));
 const filterTriggerOperation = () => {
-    const trigger = document.querySelector('.js-filterTriggerBtn, button[data-label="menu_open"],' +
-        '[data-event="filter_menu"][data-label="menu_open"]');
-    if (!trigger || !displayed(trigger)) return null;
-    const elementLocator = locator(trigger, null);
-    if (!elementLocator || elementLocator.candidates.length < 2) return null;
-    return {id: 'filter:open', kind: 'FILTER', locator: elementLocator, url: null,
-        interaction: 'CLICK', timeoutMs: 10000, label: 'Фильтры'};
+    const triggers = document.querySelectorAll('button,[role="button"],a[href="#"]');
+    for (let index = 0; index < triggers.length && index < 80; index++) {
+        const trigger = triggers[index];
+        if (!displayed(trigger)) continue;
+        const label = textOf(trigger, 80) || trigger.getAttribute('aria-label') || '';
+        if (!filterWords.test(label) || !(trigger.getAttribute('aria-expanded') !== null ||
+            trigger.getAttribute('aria-controls') || trigger.getAttribute('aria-haspopup'))) continue;
+        const elementLocator = locator(trigger, null);
+        if (!elementLocator || elementLocator.candidates.length < 2) continue;
+        return {id: 'filter:open', kind: 'FILTER', locator: elementLocator, url: null,
+            interaction: 'CLICK', timeoutMs: 10000, label};
+    }
+    return null;
 };
-const filterLinkOperation = (element) => {
-    const container = closest(element, '.blog_sort_div,.js-filterMenu,[data-filter],.js-video-filter-options');
-    const inMenu = !!closest(element, '.js-filterMenu');
-    if (!container || (!inMenu && !displayed(element))) return null;
+const filterKind = (element, url, label) => {
+    const context = textOf(closest(element, 'form,[role="group"],[aria-label],[class*="sort" i]') || element, 160);
+    return /sort|order|сортир|порядок/i.test(label + ' ' + context + ' ' + (url ? url.search : ''))
+        ? 'SORT' : 'FILTER';
+};
+const filterLinkOperation = (element, url) => {
+    const host = closest(element, 'form,[role="group"],[aria-label*="filter" i],' +
+        '[aria-label*="sort" i],[class*="filter" i],[class*="sort" i]');
+    if (!host && !(url && /[?&](filter|filters|sort|order|genre|year|quality|lang|language)=/i.test(url.search))) return null;
+    if (!displayed(element) && !(host && displayed(host))) return null;
     const label = cleanLabel(textOf(element, 80));
     if (!label || /^(back|close|назад|закрыть)$/i.test(label)) return null;
-    const elementLocator = locator(element, null);
+    const elementLocator = locator(element, url);
     if (!elementLocator || elementLocator.candidates.length < 2) return null;
-    let url = null;
-    const raw = element.getAttribute('href') || '';
-    if (/^https?:|^\//i.test(raw)) { try { url = canonical(element.href); } catch (e) { url = null; } }
-    const sortContainer = closest(element, '.blog_sort_div,.js-sorting-options,[data-filter="o"]');
-    const kind = sortContainer ? 'SORT' : 'FILTER';
+    const kind = filterKind(element, url, label);
     return {id: (kind === 'SORT' ? 'sort:' : 'filter:') + keyFor(label, url || location.href),
         kind, locator: elementLocator, url, interaction: 'CLICK', timeoutMs: 10000, label};
 };
@@ -179,16 +202,32 @@ const buildFilters = (controls, filterLinks) => {
         if (!elementLocator || elementLocator.candidates.length < 2) return;
         const sort = /sort|сортир|порядок/i.test(label + ' ' + (control.el.getAttribute('name') || '') +
             ' ' + (control.el.id || ''));
+        if (control.type === 'select') {
+            const options = control.el.options || [];
+            for (let at = 0; at < options.length && filters.length < 200; at++) {
+                const option = options[at];
+                const optionLabel = cleanLabel(option.textContent || '') || option.value;
+                if (!optionLabel) continue;
+                filters.push({id: 'filter:' + keyFor(label + ' ' + optionLabel, location.href),
+                    kind: (sort ? 'SORT' : 'FILTER'), locator: elementLocator, url: null,
+                    interaction: 'SELECT', timeoutMs: 10000,
+                    label: label + ' · ' + optionLabel + (option.selected ? '  ✓' : ''),
+                    value: option.value ? String(option.value) : optionLabel});
+            }
+            return;
+        }
         filters.push({id: (sort ? 'sort:' : 'filter:') + keyFor(label, location.href),
             kind: (sort ? 'SORT' : 'FILTER'), locator: elementLocator, url: null,
-            interaction: (control.type === 'select' || control.type === 'range' ? 'SELECT'
+            interaction: (control.type === 'range' ? 'SELECT'
                 : control.type === 'toggle' ? 'TOGGLE' : 'CLICK'), timeoutMs: 10000, label});
     });
     filterLinks.forEach((element) => {
-        const operation = filterLinkOperation(element);
+        let url = null;
+        try { url = canonical(element.href); } catch (e) { url = null; }
+        const operation = filterLinkOperation(element, url);
         if (operation) filters.push(operation);
     });
-    return filters.sort((left, right) => filterPriority(left) - filterPriority(right)).slice(0, 40);
+    return filters.sort((left, right) => filterPriority(left) - filterPriority(right)).slice(0, 200);
 };
 const buildSearch = (inputs) => {
     let best = null;
@@ -273,13 +312,14 @@ const recordLink = (element, collected) => {
     const label = textOf(element, 120);
     const rel = (element.getAttribute('rel') || '').toLowerCase();
     collected.links.push({el: element, url: pageUrl, internal: parsed.origin === location.origin, parsed});
-    if (/(^|\s)next(\s|$)/.test(rel) ||
-        /^(?:next(?:\s+page)?|следующая(?:\s+страница)?|далее|вперёд|[>»→]+)\s*(?:[>»→]+)?$/i.test(label)) {
+    const chrome = !!closest(element, 'nav,header,footer,[role=navigation]');
+    if (!chrome && (/(^|\s)next(\s|$)/.test(rel) ||
+        /^(?:next(?:\s+page)?|следующая(?:\s+страница)?|далее|вперёд|[>»→]+)\s*(?:[>»→]+)?$/i.test(label))) {
         collected.nextLinks.push({el: element, url: pageUrl});
     }
     const pageNumber = pageNumberFor(label, parsed);
-    if (pageNumber > 0) collected.pageLinks.push({el: element, url: pageUrl, number: pageNumber});
-    if (/^(load more|show more|показать ещё|загрузить ещё|ещё|подробнее)$/i.test(label)) {
+    if (!chrome && pageNumber > 0) collected.pageLinks.push({el: element, url: pageUrl, number: pageNumber});
+    if (!chrome && /^(load more|show more|показать ещё|загрузить ещё|ещё)$/i.test(label)) {
         collected.moreLinks.push({el: element, url: pageUrl});
     }
 };
@@ -296,12 +336,14 @@ const recordButton = (element, collected) => {
     const categoryButton = element.getAttribute('data-category') !== null ||
         closest(element, 'nav,[role=tablist],[role=navigation],[role=menubar]');
     if (categoryButton) collected.buttons.push({el: element});
-    else if (closest(element, '.js-filterMenu') && displayed(element)) {
+    else if (filterLinkHost(element) && displayed(element)) {
         collected.controls.push({el: element, type: 'button'});
-    } else if (element.getAttribute('aria-pressed') !== null || element.getAttribute('role') === 'switch') {
+    } else if ((element.getAttribute('aria-pressed') !== null || element.getAttribute('role') === 'switch') &&
+        filterLinkHost(element)) {
         collected.controls.push({el: element, type: 'toggle'});
     }
-    if (/^(load more|show more|показать ещё|загрузить ещё|ещё)$/i.test(textOf(element, 80))) {
+    if (!closest(element, 'nav,header,footer,[role=navigation]') &&
+        /^(load more|show more|показать ещё|загрузить ещё|ещё)$/i.test(textOf(element, 80))) {
         collected.moreLinks.push({el: element, url: null});
     }
 };
@@ -320,20 +362,9 @@ const collect = (options) => {
     const addFilterLink = (element) => {
         if (collected.filterLinks.indexOf(element) < 0) collected.filterLinks.push(element);
     };
-    const menu = document.querySelector('.js-filterMenu');
-    if (menu) {
-        menu.querySelectorAll('input').forEach((element) => recordInput(element, collected));
-        menu.querySelectorAll('select').forEach((element) => collected.controls.push({el: element, type: 'select'}));
-        menu.querySelectorAll('button').forEach((element) => recordButton(element, collected));
-        menu.querySelectorAll('a[href]').forEach((element, index) => {
-            if (index >= 200) return;
-            recordLink(element, collected);
-            addFilterLink(element);
-        });
-    }
     // Pagination usually sits below a large feed, outside the bounded walk.
-    document.querySelectorAll('a[rel~="next"],a[rel="next"],.pagination a,' +
-        '[class*=pagination] a,a[href*="page="],a[href*="p="],a[aria-label*=next i],.next_page,.nextPage')
+    document.querySelectorAll('a[rel~="next"],a[rel="next"],[class*="pagination" i] a,' +
+        'a[href*="page="],a[href*="p="],a[aria-label*=next i]')
         .forEach((element, index) => {
             if (index >= 60) return;
             const anchor = element.tagName === 'A' ? element : closest(element, 'a');
@@ -343,9 +374,7 @@ const collect = (options) => {
         collected.stats = walk(document.body, options, (element) => {
             if (element.tagName === 'A') {
                 recordLink(element, collected);
-                if (closest(element, '.blog_sort_div,.js-filterMenu,[data-filter],.js-video-filter-options')) {
-                    addFilterLink(element);
-                }
+                if (filterLinkHost(element)) addFilterLink(element);
             } else if (element.tagName === 'INPUT') recordInput(element, collected);
             else if (element.tagName === 'SELECT') collected.controls.push({el: element, type: 'select'});
             else if (element.tagName === 'BUTTON') recordButton(element, collected);

@@ -17,10 +17,6 @@ final class ChannelSites {
             if (normalized != null && !values.contains(normalized)) values.add(normalized);
             if (values.size() == 8) break;
         }
-        if (values.isEmpty()) {
-            values.add("https://pornhub.com/");
-            values.add("https://sxyprn.net/");
-        }
         return values;
     }
 

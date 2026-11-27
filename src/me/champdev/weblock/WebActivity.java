@@ -577,23 +577,28 @@ public class WebActivity extends Activity {
     static final String DECLARED_MEDIA = "(function(){try{var defs=[];" +
         "Object.keys(window).forEach(function(k){if(k.indexOf('flashvars_')===0&&window[k]&&" +
         "Array.isArray(window[k].mediaDefinitions))defs=defs.concat(window[k].mediaDefinitions);});" +
+        "var mimeFor=function(u,f){f=String(f||'').toLowerCase();if(f==='hls'||/\\.m3u8(\\?|$)/i.test(u))return 'application/x-mpegURL';" +
+        "if(/\\.mpd(\\?|$)/i.test(u))return 'application/dash+xml';if(f==='mp4'||/\\.mp4(\\?|$)/i.test(u))return 'video/mp4';return '';};" +
         "var score=function(d){var u=d&&(d.videoUrl||d.url);if(!u||d.remote)return -1;" +
-        "var f=String(d.format||'').toLowerCase();" +
-        "if(/\\.m3u8(\\?|$)/i.test(u)||f==='hls')return 3;if(/\\.mpd(\\?|$)/i.test(u))return 2;" +
+        "var f=String(d.format||'').toLowerCase();if(/\\.m3u8(\\?|$)/i.test(u)||f==='hls')return 3;if(/\\.mpd(\\?|$)/i.test(u))return 2;" +
         "if(f==='mp4'||/\\.mp4(\\?|$)/i.test(u))return 1;return 0;};" +
         "var ranked=defs.filter(function(d){return score(d)>0;});" +
         "ranked.sort(function(a,b){var diff=score(b)-score(a);if(diff)return diff;" +
         "return Math.abs((+a.height||1080)-720)-Math.abs((+b.height||1080)-720);});" +
-        "for(var i=0;i<ranked.length;i++){if(score(ranked[i])>0){var u=ranked[i].videoUrl||ranked[i].url;" +
-        "var f=String(ranked[i].format||'').toLowerCase();var mime=f==='hls'?'application/x-mpegURL':" +
-        "/\\.mpd(\\?|$)/i.test(u)?'application/dash+xml':'video/mp4';" +
-        "return JSON.stringify({url:new URL(u,location.href).href,dash:/\\.mpd(\\?|$)/i.test(u),mime:mime});}}" +
+        "var choices=[],seen={},selected=null;" +
+        "for(var i=0;i<ranked.length;i++){var d=ranked[i],u=d.videoUrl||d.url;if(!u)continue;" +
+        "var abs=new URL(u,location.href).href,f=String(d.format||'').toLowerCase(),mime=mimeFor(abs,f);" +
+        "var h=+d.height||parseInt(String(d.quality||''),10)||0;" +
+        "if(!selected)selected={url:abs,dash:/\\.mpd(\\?|$)/i.test(abs),mime:mime};" +
+        "if(!seen[abs]&&mime){seen[abs]=1;choices.push({label:h?h+'p':'Quality '+(choices.length+1),url:abs,mime:mime,height:h});}}" +
+        "choices.sort(function(a,b){return b.height-a.height;});" +
+        "if(selected){return JSON.stringify({url:selected.url,dash:selected.dash,mime:selected.mime," +
+        "qualities:choices.length>1?choices:[]});}" +
         "var s=document.querySelector('video source[src],video[src],meta[property=\"og:video:secure_url\"]," +
         "meta[property=\"og:video:url\"]');var u=s&&(s.src||s.content||s.getAttribute('src'));" +
         "if(u&&/^https?:/i.test(new URL(u,location.href).href)){var declared=s.getAttribute&&s.getAttribute('type')||'';" +
-        "var mime=declared||(/\\.m3u8(\\?|$)/i.test(u)?'application/x-mpegURL':/\\.mpd(\\?|$)/i.test(u)?" +
-        "'application/dash+xml':'video/mp4');return JSON.stringify({url:new URL(u,location.href).href," +
-        "dash:/\\.mpd(\\?|$)/i.test(u),mime:mime});}" +
+        "var mime=declared||mimeFor(u);return JSON.stringify({url:new URL(u,location.href).href," +
+        "dash:/\\.mpd(\\?|$)/i.test(u),mime:mime,qualities:[]});}" +
         "var links=document.querySelectorAll('.extlink[href],a[href*=\"streamcash.to/\"]," +
         "a[href*=\"vidara.\"],a[href*=\"lulustream.com/\"],a[href*=\"doodstream.\"],a[href*=\"playmogo.com/\"]');" +
         "for(var n=0;n<links.length;n++){var href=links[n].href;" +
@@ -605,10 +610,10 @@ public class WebActivity extends Activity {
 
     /** Pornhub and similar pages declare their HLS/MP4 URL before any play gesture. */
     void handOffDeclaredMedia() {
-        if (directStarted || sniffer.has() || isFinishing() || !resumed
+        if (directStarted || isFinishing() || !resumed
             || !App.prefs.getBoolean("native", true) || PlayerActivity.current != null) return;
         web.evaluateJavascript(DECLARED_MEDIA, raw -> {
-            if (directStarted || isFinishing() || !App.prefs.getBoolean("native", true)) return;
+            if (directStarted || isFinishing() || !App.prefs.getBoolean("native", true) || PlayerActivity.current != null) return;
             String text = null;
             try {
                 Object value = new JSONTokener(String.valueOf(raw)).nextValue();
@@ -628,6 +633,11 @@ public class WebActivity extends Activity {
                     return;
                 }
                 if (!url.matches("(?i)^https?://.+")) return;
+                org.json.JSONArray qualities = json.optJSONArray("qualities");
+                boolean multiple = qualities != null && qualities.length() > 1;
+                // One declared URL is not better than the stream the page already asked for;
+                // a multi-quality declaration is, because it restores the Quality button.
+                if (sniffer.has() && !multiple) return;
                 directStarted = true;
                 sniffer.fresh();
                 HashMap<String, String> headers = new HashMap<>();
@@ -643,6 +653,7 @@ public class WebActivity extends Activity {
                 startActivityForResult(PlayerActivity.open(this, url, json.optBoolean("dash"), headers,
                     sniffer.subtitles(), String.valueOf(web.getTitle())).putExtra("siteUrl", siteUrl)
                     .putExtra("pageUrl", web.getUrl()).putExtra("noCookie", true)
+                    .putExtra("qualities", String.valueOf(json.optJSONArray("qualities")))
                     .putExtra("forceMime", json.optString("mime", "")), REQ_PLAY);
             } catch (Exception ignored) { }
         });
