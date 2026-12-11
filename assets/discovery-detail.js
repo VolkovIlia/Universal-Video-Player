@@ -2,19 +2,31 @@
 const core = window.UVDiscoveryCore;
 const api = window.UVDiscovery;
 const about = '[data-video-details],.video-details,.video-info,.metadata,[itemprop=description],.description';
+const tagArea = '[itemprop~=keywords],.tags,.tag-list,.post-tags,.video-tags,[data-tags],[aria-label=tags i]';
+const metadataAnchors = 'a[rel~=tag i],a[href*=tag i],' +
+    `${tagArea},${about}`.split(',').map(selector => `${selector} a[href]`).join(',');
+const detailRecord = 'article,[itemscope][itemtype*=VideoObject i],.video-card,.feed-item,' +
+    '.videoblock,.cardVideo,li.pcVideoListItem,[data-video-id],[data-video-vkey]';
+const detailEntity = `${detailRecord},.video`;
+const tagPath = /(?:^|\/)tags?(?:[./]|$)/i;
+const tagQuery = /[?&]tags?=/i;
+const browseRoute = /\/(?:actors?|directors?|models?|authors?|profiles?|people|categories|category|channels?|search|genres?|collections?)(?:\/|\.|$)|[?&](?:q|search|actor|profile)=/i;
 const schemaVideo = node => {
     const types = node?.['@type'];
     return (Array.isArray(types) ? types : [types]).some(type => typeof type === 'string' &&
         /(?:^|[\/#])(?:VideoObject|Movie|TVEpisode)$/i.test(type));
 };
 const fieldUrl = raw => typeof raw === 'string' ? raw : raw?.url || raw?.['@id'];
+const fragmentPath = hash => /^#!?(\/[^?]*)/.exec(hash)?.[1] || '';
 const absolute = raw => {
-    if (!raw || typeof raw !== 'string' || raw.startsWith('#')) return null;
-    const url = core.resolve(raw);
+    if (typeof raw !== 'string') return null;
+    const href = raw.trim();
+    if (href.startsWith('#') && !fragmentPath(href)) return null;
+    const url = core.resolve(href);
     if (!url) return null;
-    const parsed = new URL(url);
-    return core.sameHost(parsed.hostname) && !parsed.username && !parsed.password &&
-        !core.AD_PATH.test(parsed.pathname) && !core.SOCIAL_HOST.test(parsed.hostname) ? url : null;
+    const {hostname, username, password, pathname, hash} = new URL(url);
+    return core.sameHost(hostname) && !username && !password && !core.SOCIAL_HOST.test(hostname) &&
+        !core.AD_PATH.test(pathname) && !core.AD_PATH.test(fragmentPath(hash)) ? url : null;
 };
 const plain = (value, max) => {
     let text = typeof value === 'string' ? value : '';
@@ -90,35 +102,64 @@ const structuredLinks = (node, add) => {
         typeof node.keywords === 'string' ? node.keywords.split(',') : [];
     for (const tag of tags) add('TAG', tag, null);
 };
-const scopeFor = () => document.querySelector('main [itemprop=mainEntity][itemscope],main[itemscope],article[itemprop=mainEntity]') ||
-    document.querySelector('h1')?.closest('article,main') || document.querySelector('main') || document.body;
-const visibleMetadata = (scope, related) => element => {
-    if (related?.contains(element) || !core.displayed(element) || element.closest('nav,footer,aside,.comments,[data-ad]')) return false;
-    const entity = element.closest('article,[itemscope][itemtype*=VideoObject]');
-    return !entity || entity === scope || entity.contains(scope);
+const scopeFor = () => {
+    const declared = document.querySelector('main [itemprop=mainEntity][itemscope],main[itemscope],article[itemprop=mainEntity]');
+    if (declared) return declared;
+    const main = document.querySelector('main');
+    const heading = main?.querySelector('h1') || document.querySelector('h1');
+    const scope = heading?.closest(`${detailEntity},main`);
+    if (scope?.matches('.video') && !scope.matches(detailRecord)) {
+        const article = scope.closest('article,main');
+        if (article?.matches('article')) return article;
+    }
+    return scope || main || document.body;
 };
-const declaredLinks = (scope, visible, add) => {
+const visibleMetadata = (scope, related) => {
+    const heading = scope.querySelector('h1');
+    return element => {
+        if (related?.contains(element) || !core.displayed(element) ||
+            element.closest('nav,[role=navigation],footer,aside,.comments,[data-ad],[data-advertisement],[rel~=sponsored i]')) return false;
+        const entity = element.closest(detailEntity);
+        const header = element.closest('header,[role=banner]');
+        if (header && !entity?.contains(header)) return false;
+        return !entity || entity.contains(scope) || entity.contains(heading);
+    };
+};
+const microdataLinks = (scope, visible, add) => {
     for (const element of scope.querySelectorAll('[itemprop=actor],[itemprop=director],[itemprop=keywords]')) {
         if (!visible(element)) continue;
         const role = {actor: 'ACTOR', director: 'DIRECTOR', keywords: 'TAG'}[element.getAttribute('itemprop')];
         const anchors = element.matches('a[href]') ? [element] : element.querySelectorAll('a[href]');
         if (anchors.length) {
-            for (const anchor of anchors) if (visible(anchor)) add(role, core.textOf(anchor, 160), anchor.href);
+            for (const anchor of anchors) {
+                if (visible(anchor)) add(role, core.textOf(anchor, 160), anchor.getAttribute('href').trim());
+            }
         } else {
             const names = core.textOf(element, 320);
             for (const name of role === 'TAG' ? names.split(',') : [names]) add(role, name, null);
         }
     }
-    for (const link of scope.querySelectorAll('a[href]')) {
-        if (!visible(link) || !link.closest(about)) continue;
-        const url = absolute(link.href);
-        if (!url) continue;
-        const href = new URL(url);
-        const tag = link.rel.split(/\s+/).includes('tag') || /\/tags?(\/|$)|[?&]tag=/.test(href.pathname + href.search);
-        if (tag) add('TAG', core.textOf(link, 160), url);
-        else if (/\/(?:actors?|directors?|models?|authors?|profiles?|people|categories|category|channels?|search|genres?|collections?)(?:\/|\.|$)|[?&](?:q|search|actor|profile)=/i.test(href.pathname + href.search)) {
-            add('CATALOG', core.textOf(link, 160), url);
-        }
+};
+const addDeclaredLink = (link, inScope, main, add) => {
+    const explicitTag = link.matches('[rel~=tag i]');
+    const groupedTag = !!link.closest(tagArea);
+    if (!inScope && !groupedTag && !(main && explicitTag)) return;
+    const url = absolute(link.getAttribute('href').trim());
+    if (!url) return;
+    const {pathname, search, hash} = new URL(url);
+    const label = core.textOf(link, 160);
+    const tag = explicitTag || groupedTag || tagPath.test(pathname) || tagPath.test(fragmentPath(hash)) ||
+        tagQuery.test(search) || /^#[^\s#]/.test(label);
+    if (tag) add('TAG', label, url);
+    else if (inScope && link.closest(about) && browseRoute.test(pathname + search)) add('CATALOG', label, url);
+};
+const declaredLinks = (scope, visible, add) => {
+    microdataLinks(scope, visible, add);
+    // The video's keyword block can be next to its article, not inside its description.
+    const main = scope.closest('main');
+    const page = main || (scope.matches(detailEntity) && scope.parentElement) || scope;
+    for (const link of page.querySelectorAll(metadataAnchors)) {
+        if (visible(link)) addDeclaredLink(link, scope.contains(link), main, add);
     }
 };
 const nextFor = root => {
@@ -138,26 +179,33 @@ const bounded = (result, key, values) => {
     }
     return true;
 };
+const readMetadata = (result, root, relatedOnly) => {
+    const scope = scopeFor();
+    const node = relatedOnly ? null : mainNode(result.pageUrl);
+    result.title = plain(node?.name || node?.headline || core.textOf(scope.querySelector('h1'), 300) ||
+        meta('og:title') || document.title, 300);
+    if (relatedOnly) return;
+    const visible = visibleMetadata(scope, root);
+    const bag = linkBag();
+    structuredLinks(node, bag.add);
+    declaredLinks(scope, visible, bag.add);
+    const description = Array.from(scope.querySelectorAll('[itemprop=description],.video-description')).find(visible);
+    result.description = plain(node?.description || description?.innerText || meta('og:description'), 4000);
+    result.canSearch = api.hasSearchControl();
+    bounded(result, 'links', bag.links.slice(0, 60));
+};
 const scanDetail = (options = {}) => {
     const pageUrl = core.canonical(location.href);
     const unavailable = core.accessBarrier();
     if (unavailable) return {pageUrl, unavailable};
     const root = options.linkedResults ? document.body : core.relatedRoot();
-    const scope = scopeFor();
-    const node = options.relatedOnly ? null : mainNode(pageUrl);
-    const visible = visibleMetadata(scope, root);
-    const bag = linkBag();
-    if (!options.relatedOnly) { structuredLinks(node, bag.add); declaredLinks(scope, visible, bag.add); }
-    const description = Array.from(scope.querySelectorAll('[itemprop=description],.video-description')).find(visible);
     const related = root ? api.scan({scope: options.linkedResults ? 'listing' : 'related',
         cursor: options.cursor || null, limit: 12}) : {items: [], errors: []};
     if (related.errors.length) return {pageUrl, error: related.errors[0]};
-    const result = {pageUrl, title: plain(node?.name || node?.headline || core.textOf(scope.querySelector('h1'), 300) ||
-        meta('og:title') || document.title, 300),
-        description: options.relatedOnly ? '' : plain(node?.description || description?.innerText || meta('og:description'), 4000),
-        links: [], related: [], relatedAction: nextFor(root), relatedCursor: related.nextCursor || null,
+    const result = {pageUrl, title: '', description: '', canSearch: false, links: [], related: [],
+        relatedAction: nextFor(root), relatedCursor: related.nextCursor || null,
         relatedMore: !!related.nextCursor, relatedProgress: related.progress || 0};
-    bounded(result, 'links', bag.links.slice(0, 60));
+    readMetadata(result, root, options.relatedOnly);
     const cards = related.items.filter(item => item.itemType === 'VIDEO').map(item => ({
         title: item.title, pageUrl: item.pageUrl, posterUrl: item.posterUrl, itemType: 'VIDEO'}));
     if (!bounded(result, 'related', cards)) result.relatedMore = true;

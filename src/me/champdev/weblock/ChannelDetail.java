@@ -31,6 +31,7 @@ final class ChannelDetail {
     }
 
     final String pageUrl, title, description;
+    final boolean canSearch;
     final List<Link> links;
     final List<Related> related;
     final ChannelData.Operation relatedAction;
@@ -38,9 +39,10 @@ final class ChannelDetail {
     final String relatedCursor;
     final long relatedProgress;
 
-    private ChannelDetail(String page, String title, String description, List<Link> links, List<Related> related,
-                          ChannelData.Operation action, boolean more, String cursor, long progress) {
+    private ChannelDetail(String page, String title, String description, boolean canSearch, List<Link> links,
+                          List<Related> related, ChannelData.Operation action, boolean more, String cursor, long progress) {
         pageUrl = page; this.title = title; this.description = description; this.links = links;
+        this.canSearch = canSearch;
         this.related = related; relatedAction = action; relatedMore = more || action != null;
         relatedCursor = cursor.isEmpty() ? null : cursor;
         relatedProgress = progress;
@@ -57,7 +59,8 @@ final class ChannelDetail {
             ChannelData.Operation action = ChannelData.operation(json.optJSONObject("relatedAction"), ChannelData.Kind.PAGINATION);
             if (action != null && action.url != null && trusted(action.url, entry) == null) action = null;
             return new ChannelDetail(page, label(json, "title", 300), label(json, "description", 4000),
-                links(json.optJSONArray("links"), entry), related(json.optJSONArray("related"), entry, page),
+                Boolean.TRUE.equals(json.opt("canSearch")), links(json.optJSONArray("links"), entry),
+                related(json.optJSONArray("related"), entry, page),
                 action, json.optBoolean("relatedMore"), label(json, "relatedCursor", 128),
                 json.optLong("relatedProgress"));
         } catch (JSONException malformed) { return null; }

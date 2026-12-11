@@ -55,9 +55,9 @@ final class ChannelScreen {
     private EnumMap<ChannelData.ItemType, Anchor> anchors = new EnumMap<>(ChannelData.ItemType.class);
     private ChannelData.ItemType section = ChannelData.ItemType.VIDEO;
     private int prefetchedCount = -1;
+    private boolean prefetchPosted;
     private boolean diskFailed;
     private boolean sectionPicked;
-    private boolean forceFocus;
     private String focusedKey;
 
     static final class Anchor {
@@ -230,9 +230,10 @@ final class ChannelScreen {
 
     void hideOpening() {
         if (opening == null) return;
+        list.setVisibility(View.VISIBLE);
+        if (opening.hasFocus()) ChannelFocus.restoreCard(list, focusedKey);
         root.removeView(opening);
         opening = null;
-        list.setVisibility(View.VISIBLE);
     }
 
     void setError(String message) {
@@ -260,7 +261,6 @@ final class ChannelScreen {
             sectionPicked = false;
             prefetchedCount = -1;
             focusedKey = null;
-            forceFocus = true;
         }
         updatePage(slice, shape);
         if (chooseInitialSection()) previous = null;
@@ -389,13 +389,14 @@ final class ChannelScreen {
     }
 
     void ensureFocusNow() {
-        if (!App.tv || opening != null || sections.hasFocus()) return;
-        View focused = list.findFocus();
-        View remembered = forceFocus ? null : ChannelFocus.findByTag(list, focusedKey);
-        if (remembered != null && remembered != focused && remembered.requestFocus()) return;
-        if (!forceFocus && focused != null && focused != list && ChannelFocus.inside(list, focused)) return;
+        if (opening != null || (!App.tv && list.isInTouchMode())) return;
+        View focused = root.findFocus();
+        if (focused != null && focused != root && focused != list && focused.isShown()) return;
+        View remembered = ChannelFocus.findByTag(list, focusedKey);
+        if (remembered != null && remembered.requestFocus()) return;
+        if (sections.focusActive()) return;
         View target = firstVisibleFocus();
-        forceFocus = target != null && !target.requestFocus();
+        if (target != null) target.requestFocus();
     }
 
     private View firstVisibleFocus() {
@@ -444,9 +445,11 @@ final class ChannelScreen {
     }
 
     private void prefetch() {
-        if (!atLoadEdge()) return;
+        if (prefetchPosted || !atLoadEdge()) return;
+        prefetchPosted = true;
         ChannelData.ItemType requested = section;
         list.post(() -> {
+            prefetchPosted = false;
             if (section != requested || !atLoadEdge()) return;
             if (!hasPortion) prefetchedCount = session.count(section);
             actions.loadMore(false);

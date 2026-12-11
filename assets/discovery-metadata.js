@@ -12,9 +12,14 @@ const attributeValue = (element, ...names) => {
     }
     return element.textContent;
 };
-const microdataPoster = (scope) => {
-    const image = scope.querySelector('[itemprop=thumbnailUrl],[itemprop=image]');
-    return image ? imageUrl(attributeValue(image, 'content', 'src', 'href')) : null;
+const microdataPoster = (scope, anchor, pageUrl) => {
+    const context = {card: scope, anchor, pageUrl, type: {kind: 'VIDEO'}};
+    for (const image of scope.querySelectorAll('[itemprop=thumbnailUrl],[itemprop=image]')) {
+        if (image.closest('[itemscope]') !== scope || posterPriority(image, context) < 0) continue;
+        const url = image.tagName === 'IMG' ? imagePoster(image) : posterAsset(attributeValue(image, 'content', 'src', 'href'));
+        if (url) return url;
+    }
+    return null;
 };
 const microdataDuration = (scope) => {
     const element = scope.querySelector('[itemprop=duration]');
@@ -49,7 +54,7 @@ const microdataItem = scope => {
     const pageUrl = canonical(attributeValue(element, 'href', 'content'));
     const title = microdataTitle(scope);
     if (!pageUrl || !title) return null;
-    const poster = microdataPoster(scope);
+    const poster = microdataPoster(scope, element, pageUrl);
     const duration = microdataDuration(scope);
     const detail = scope.querySelector('[itemprop=description]');
     const description = detail ? textOf(detail, 400) : null;
@@ -111,58 +116,124 @@ const pageFallbackItem = () => {
         durationSeconds: duration, kind: kindFor([], title), fieldSources: sources,
         itemType: 'VIDEO', typeStrength: 3, evidence: ogEvidence(pageUrl, poster, duration, videoUrl)});
 };
-// Posters: a declared video image first, then the visually best picture in the card (a logo never beats a poster).
-const BACKGROUND_URL = new RegExp("url\\((['\"]?)([^'\")]+)\\1\\)", "i");
-const posterFor = (card) => {
-    const candidates = [];
-    const add = (value, score, source) => {
-        const text = String(value || '');
-        const match = BACKGROUND_URL.exec(text);
-        if (!match && /(?:^|[,(]\s*)(?:-[a-z]+-)?(?:linear|radial|conic)-gradient\(/i.test(text)) return;
-        const url = imageUrl(match ? match[2] : text);
-        if (url && !/(?:^|[/_.-])(blank|placeholder|spacer|transparent|pixel|loading|1x1|2x2|none|noimage|no-image|empty)(?:[/_.-]|$)/i.test(url))
-            candidates.push({url, score, source: source || 'STRUCTURAL'});
+const BACKGROUND_URL = /url\(\s*(["']?)([^'")]+)\1\s*\)/i;
+const FILLER_ASSET = /(?:^|[/_.-])(?:blank|placeholder|spacer|transparent|pixel|loading|1x1|2x2|none|noimage|no-image|empty)(?:[/_.-]|$)/i;
+const DECORATIVE_ASSET = /\/(?:emojis?|emoticons?|flags?|icons?|favicons?|logos?|sprites?|badges?)(?:\/|\.)/i;
+const DECORATION = /(?:^|[\s_:-])(?:emojis?|emoticons?|flags?|icons?|favicons?|logos?|sprites?|badges?)(?=$|[\s_:-])/i;
+const PORTRAIT = /(?:^|[\s_:-])(?:avatars?|authors?)(?=$|[\s_:-])/i;
+const COVER = /(?:^|[\s_:-])(?:posters?|covers?|thumb(?:nail)?s?|previews?)(?=$|[\s_:-])/i;
+const LEGACY_BACKGROUNDS = ['data-bg', 'data-background', 'data-background-image'];
+const BACKGROUND_ATTRIBUTES = ['data-poster', ...LEGACY_BACKGROUNDS, 'data-thumb'];
+const POSTER_NODES = 'video[poster],img,[' + BACKGROUND_ATTRIBUTES.join('],[') + ']';
+const IMAGE_ATTRIBUTES = ['data-srcset', 'data-poster', 'data-mediumthumb', 'data-src', 'data-original',
+    'data-lazy-src', 'data-echo', 'data-image', 'data-img', 'data-thumb'];
+const LINKED_POSTER_PRIORITY = 4;
+
+const posterAsset = (value) => {
+    const url = imageUrl(value);
+    if (!url) return null;
+    const path = url.slice(url.indexOf('/', url.indexOf('://') + 3)).replace(/[?#].*$/, '');
+    return FILLER_ASSET.test(path) || DECORATIVE_ASSET.test(path) ? null : url;
+};
+const declaredPoster = (node, attributes = BACKGROUND_ATTRIBUTES) => {
+    for (const attribute of attributes) {
+        const value = node.getAttribute(attribute);
+        if (!value) continue;
+        const match = BACKGROUND_URL.exec(value);
+        if (!match && /(?:^|[,(]\s*)(?:-[a-z]+-)?(?:linear|radial|conic)-gradient\(/i.test(value)) continue;
+        const url = posterAsset(match ? match[2] : value);
+        if (url) return url;
+    }
+    return null;
+};
+const imagePoster = (image) => {
+    const picture = image.parentElement;
+    if (picture?.tagName === 'PICTURE') {
+        for (const source of picture.querySelectorAll('source')) {
+            const url = posterAsset(source.getAttribute('data-srcset')) || posterAsset(source.getAttribute('srcset'));
+            if (url) return url;
+        }
+    }
+    for (const attribute of IMAGE_ATTRIBUTES) {
+        const url = posterAsset(image.getAttribute(attribute));
+        if (url) return url;
+    }
+    return declaredPoster(image, LEGACY_BACKGROUNDS) || posterAsset(image.getAttribute('srcset')) ||
+        posterAsset(image.currentSrc) || posterAsset(image.getAttribute('src'));
+};
+
+// Media attached to the item's destination or explicitly labelled as a cover wins over size alone.
+const posterPriority = (node, {card, anchor, pageUrl, type}) => {
+    const link = node.closest('a[href]');
+    const linked = link && card.contains(link);
+    if (linked && link !== anchor && canonical(link.href) !== pageUrl) return -1;
+    let portrait = false;
+    let labelled = false;
+    for (let region = node; region; region = region.parentElement) {
+        const names = ((region.getAttribute('class') || '') + ' ' + region.id).replace(/([a-z])([A-Z])/g, '$1 $2');
+        if (DECORATION.test(names)) return -1;
+        if (PORTRAIT.test(names) || region.getAttribute('itemprop') === 'author') portrait = true;
+        if (COVER.test(names) || region.getAttribute('itemprop') === 'thumbnailUrl') labelled = true;
+        if (region === card) break;
+    }
+    // A profile may use its own portrait as the catalogue cover, but not as a neighbouring video's art.
+    if (portrait) return linked && type.kind === 'CATALOG' ? 1 : -1;
+    return (linked ? LINKED_POSTER_PRIORITY : 0) + (labelled ? 3 : 0);
+};
+const computedBackgrounds = (member, consider) => {
+    const {card} = member;
+    let backgrounds = 0;
+    const considerBackground = (node) => {
+        const priority = posterPriority(node, member);
+        if (priority < 0) return;
+        backgrounds++;
+        const value = window.getComputedStyle(node).backgroundImage;
+        consider(posterAsset(BACKGROUND_URL.exec(value)?.[2]), priority);
     };
-    card.querySelectorAll('video[poster]').forEach((video, index) => {
-        if (index < 4) add(video.getAttribute('poster'), 1000000000000, 'MEDIA');
-    });
-    card.querySelectorAll('picture source[srcset]').forEach((source, index) => {
-        if (index < 4) add(source.getAttribute('srcset'), 1000000000, 'STRUCTURAL');
-    });
-    const images = card.querySelectorAll('img');
-    for (let index = 0; index < images.length && index < 8; index++) {
-        const image = images[index];
-        if (image.closest('.avatar,[itemprop=author],.author,.model-name,[href*="/pornstar/"],[href*="/model/"]') &&
-            !card.matches('[href*="/model/"],[href*="/pornstar/"]') &&
-            !card.querySelector('h1 a[href*="/model/"],h2 a[href*="/model/"],h3 a[href*="/model/"]')) continue;
-        const width = +image.naturalWidth || +image.getAttribute('width') || 0;
-        const height = +image.naturalHeight || +image.getAttribute('height') || 0;
-        const words = String(image.className || '') + ' ' + String(image.id || '') + ' ' + String(image.alt || '');
-        let score = width && height ? width * height : 1;
-        if (/poster|cover|thumb|art|image|photo/i.test(words)) score *= 3;
-        if (/logo|icon|avatar|sprite|placeholder|badge|emoji/i.test(words)) score /= 8;
-        if (width && height && (width < 64 || height < 64)) score /= 8;
-        const values = [image.getAttribute('data-srcset'), image.getAttribute('srcset'),
-            image.getAttribute('data-mediumthumb'), image.getAttribute('data-src'), image.getAttribute('data-original'),
-            image.getAttribute('data-lazy-src'), image.getAttribute('data-echo'), image.getAttribute('data-image'),
-            image.getAttribute('data-img'), image.getAttribute('data-thumb'), image.currentSrc, image.getAttribute('src')];
-        // Prefer declared lazy sources to display placeholders from the same image.
-        values.forEach((value, index) => add(value, score + (values.length - index) * 3, 'STRUCTURAL'));
+    considerBackground(card);
+    for (const node of card.querySelectorAll('a[href],figure,div,span')) {
+        if (backgrounds >= 9) break;
+        considerBackground(node);
     }
-    card.querySelectorAll('[data-poster],[data-bg],[data-background],[data-background-image],[data-thumb]').forEach((node, index) => {
-        if (index >= 8) return;
-        add(node.getAttribute('data-poster') || node.getAttribute('data-bg') || node.getAttribute('data-background')
-            || node.getAttribute('data-background-image') || node.getAttribute('data-thumb'), 10);
-    });
-    const nodes = [card].concat(Array.prototype.slice.call(card.querySelectorAll('figure,div,span')).slice(0, 8));
-    for (let index = 0; index < nodes.length; index++) {
-        let style = null;
-        try { style = window.getComputedStyle(nodes[index]); } catch (e) { style = null; }
-        if (style && style.backgroundImage) add(style.backgroundImage, 1);
-    }
-    if (!candidates.length) return null;
-    candidates.sort((left, right) => right.score - left.score);
-    return {url: candidates[0].url, source: candidates[0].source};
+};
+const posterFor = (member) => {
+    const {card, type} = member;
+    let best = null;
+    let smallLinked = null;
+    let hasWide = false;
+    const consider = (url, priority, area = 0, source = 'STRUCTURAL') => {
+        if (url && (!best || priority > best.priority || (priority === best.priority && area > best.area))) {
+            best = {url, priority, area, source};
+        }
+    };
+    const considerImage = (image, priority) => {
+        const url = imagePoster(image);
+        if (!url) return;
+        // A loaded placeholder does not supply dimensions for its replacement artwork.
+        const loaded = image.currentSrc === url;
+        const width = (loaded && image.naturalWidth) || +image.getAttribute('width');
+        const height = (loaded && image.naturalHeight) || +image.getAttribute('height');
+        const area = width * height;
+        if (type.kind !== 'CATALOG' && priority === LINKED_POSTER_PRIORITY &&
+            width > 0 && width <= 96 && height > 0 && height <= 96) {
+            if (!smallLinked || area > smallLinked.area) smallLinked = {url, area};
+            return;
+        }
+        if (width >= 160 && height >= 90 && width * 3 >= height * 4) hasWide = true;
+        consider(url, priority, area);
+    };
+    const considerNode = (node) => {
+        const priority = posterPriority(node, member);
+        if (priority < 0) return;
+        if (node.tagName === 'IMG') return considerImage(node, priority);
+        if (node.tagName === 'VIDEO') consider(posterAsset(node.getAttribute('poster')), priority + 8, 0, 'MEDIA');
+        consider(declaredPoster(node), priority + 3);
+    };
+    considerNode(card);
+    for (const node of card.querySelectorAll(POSTER_NODES)) considerNode(node);
+    if (!hasWide && smallLinked) consider(smallLinked.url, LINKED_POSTER_PRIORITY, smallLinked.area);
+    if ((best?.priority ?? -1) < 3) computedBackgrounds(member, consider);
+    return best;
 };
 
 Object.assign(core, {microdataItems, jsonVideoItem, pageFallbackItem, posterFor});

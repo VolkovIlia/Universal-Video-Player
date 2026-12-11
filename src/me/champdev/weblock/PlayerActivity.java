@@ -1575,7 +1575,8 @@ public class PlayerActivity extends Activity {
         if (Home.holdBack(this, e)) return true;
         if (player == null) return super.dispatchKeyEvent(e);
         if (panel != null) {   // the Episodes list: normal focus keys, Back closes it
-            if (shelfOpen && e.getKeyCode() == KeyEvent.KEYCODE_DPAD_UP) {   // Up from the strip at the bottom closes it, the remote goes back to its button
+            if (shelfOpen && e.getKeyCode() == KeyEvent.KEYCODE_DPAD_UP &&
+                (sitePanels == null || !sitePanels.showingInfo())) {   // Up closes horizontal shelves, but moves between detail rows.
                 if (e.getAction() == KeyEvent.ACTION_DOWN && e.getRepeatCount() == 0) {
                     closePanel();
                     rowFocus(true);

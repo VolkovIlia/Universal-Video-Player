@@ -15,10 +15,30 @@
     <div itemprop="description">A walk at night. <a href="/search?q=night">Night walks</a></div>
     <a rel="tag" href="/tags/night">Ночь</a>
     <a rel="tag" href="/tags/blue-night">Ночь</a>
+    <a href="#/tags/forest">Forest</a>
     <div class="comments"><a href="/actors/guest">Unrelated profile</a></div>
     <a rel="tag" href="https://outside.test/tag">External</a>
-  </section>
+   </section>
+ </article>
+<div class="post-tags">
+  <a href="/search?topic=twilight&amp;sort=new#results">#Twilight</a>
+  <a rel="tag" href="/tags/hidden" hidden>Hidden tag</a>
+  <a rel="sponsored" href="/tags/sponsored">Sponsored tag</a>
+  <a href="https://outside.test/tags/topic">Outside tag</a>
+  <a rel="tag" href="#">Dummy tag</a>
+</div>
+<nav><a rel="tag" href="/tags/global">Site-wide tag</a></nav>
+<div role="navigation"><a rel="tag" href="/tags/site">Site-wide ARIA tag</a></div>
+<article class="video-card">
+  <div class="post-tags"><a rel="tag" href="/tags/other">Other video's tag</a></div>
 </article>
+<button type="button" aria-controls="missing-search">Search</button>
+<button type="button" class="open-search-modal" aria-controls="locked-search">Search</button>
+<dialog id="locked-search"><form class="search-form"><input type="search" disabled></form></dialog>
+<button type="button" disabled aria-controls="disabled-search">Search</button>
+<dialog id="disabled-search"></dialog>
+<div class="filter-dropdown-search"><input type="search" aria-label="Filter choices"></div>
+<form role="search"><input type="search" name="q" disabled aria-label="Search videos"></form>
 <button type="button" role="tab" aria-controls="next-clips" onclick="document.getElementById('next-clips').hidden=false">Related videos</button>
 <section id="next-clips" role="tabpanel" hidden>
   <h2>Related videos</h2>
