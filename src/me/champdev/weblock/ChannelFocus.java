@@ -47,6 +47,12 @@ final class ChannelFocus {
         return null;
     }
 
+    static void restoreCard(View list, String key) {
+        if (list.isInTouchMode()) return;
+        View card = findByTag(list, key);
+        if (card != null) card.requestFocus();
+    }
+
     static View findByTag(View root, String key) {
         if (key != null && key.equals(root.getTag())) return root;
         if (!(root instanceof ViewGroup)) return null;

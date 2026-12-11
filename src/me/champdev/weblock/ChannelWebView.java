@@ -61,7 +61,7 @@ final class ChannelWebView {
         String normalized = SiteAddress.normalize(url);
         if (normalized == null) { listener.onChannelError("Некорректный адрес сайта"); return; }
         detailTicket++;
-        if (detail) setDetail(false);
+        setDetail(false);
         origin = knownOrigin == null ? SiteAddress.origin(normalized) : knownOrigin;
         blockedUrl = null;
         directLoads = Warp.state == Warp.State.OFF || Warp.state == Warp.State.FAILED;
@@ -108,7 +108,6 @@ final class ChannelWebView {
         WebSettings settings = web.getSettings();
         // The native list fetches only the visible posters; its hidden WebView reads markup.
         settings.setBlockNetworkImage(!playing);
-        settings.setMediaPlaybackRequiresUserGesture(!playing);
     }
 
     private void configure() {
@@ -116,6 +115,7 @@ final class ChannelWebView {
         settings.setJavaScriptEnabled(true);
         settings.setDomStorageEnabled(true);
         settings.setDatabaseEnabled(true);
+        settings.setMediaPlaybackRequiresUserGesture(false);
         setDetail(false);
         settings.setSupportMultipleWindows(false);
         settings.setUseWideViewPort(true);

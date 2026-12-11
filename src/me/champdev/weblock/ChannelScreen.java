@@ -230,9 +230,10 @@ final class ChannelScreen {
 
     void hideOpening() {
         if (opening == null) return;
+        list.setVisibility(View.VISIBLE);
+        if (opening.hasFocus()) ChannelFocus.restoreCard(list, focusedKey);
         root.removeView(opening);
         opening = null;
-        list.setVisibility(View.VISIBLE);
     }
 
     void setError(String message) {
@@ -446,9 +447,10 @@ final class ChannelScreen {
     private void prefetch() {
         if (prefetchPosted || !atLoadEdge()) return;
         prefetchPosted = true;
+        ChannelData.ItemType requested = section;
         list.post(() -> {
             prefetchPosted = false;
-            if (!atLoadEdge()) return;
+            if (section != requested || !atLoadEdge()) return;
             if (!hasPortion) prefetchedCount = session.count(section);
             actions.loadMore(false);
         });

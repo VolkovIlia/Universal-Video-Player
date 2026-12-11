@@ -5,8 +5,9 @@ const about = '[data-video-details],.video-details,.video-info,.metadata,[itempr
 const tagArea = '[itemprop~=keywords],.tags,.tag-list,.post-tags,.video-tags,[data-tags],[aria-label=tags i]';
 const metadataAnchors = 'a[rel~=tag i],a[href*=tag i],' +
     `${tagArea},${about}`.split(',').map(selector => `${selector} a[href]`).join(',');
-const detailEntity = 'article,[itemscope][itemtype*=VideoObject i],.video-card,.video,.feed-item,' +
+const detailRecord = 'article,[itemscope][itemtype*=VideoObject i],.video-card,.feed-item,' +
     '.videoblock,.cardVideo,li.pcVideoListItem,[data-video-id],[data-video-vkey]';
+const detailEntity = `${detailRecord},.video`;
 const tagPath = /(?:^|\/)tags?(?:[./]|$)/i;
 const tagQuery = /[?&]tags?=/i;
 const browseRoute = /\/(?:actors?|directors?|models?|authors?|profiles?|people|categories|category|channels?|search|genres?|collections?)(?:\/|\.|$)|[?&](?:q|search|actor|profile)=/i;
@@ -16,13 +17,16 @@ const schemaVideo = node => {
         /(?:^|[\/#])(?:VideoObject|Movie|TVEpisode)$/i.test(type));
 };
 const fieldUrl = raw => typeof raw === 'string' ? raw : raw?.url || raw?.['@id'];
+const fragmentPath = hash => /^#!?(\/[^?]*)/.exec(hash)?.[1] || '';
 const absolute = raw => {
-    if (!raw || typeof raw !== 'string' || raw.startsWith('#')) return null;
-    const url = core.resolve(raw);
+    if (typeof raw !== 'string') return null;
+    const href = raw.trim();
+    if (href.startsWith('#') && !fragmentPath(href)) return null;
+    const url = core.resolve(href);
     if (!url) return null;
-    const parsed = new URL(url);
-    return core.sameHost(parsed.hostname) && !parsed.username && !parsed.password &&
-        !core.AD_PATH.test(parsed.pathname) && !core.SOCIAL_HOST.test(parsed.hostname) ? url : null;
+    const {hostname, username, password, pathname, hash} = new URL(url);
+    return core.sameHost(hostname) && !username && !password && !core.SOCIAL_HOST.test(hostname) &&
+        !core.AD_PATH.test(pathname) && !core.AD_PATH.test(fragmentPath(hash)) ? url : null;
 };
 const plain = (value, max) => {
     let text = typeof value === 'string' ? value : '';
@@ -103,15 +107,23 @@ const scopeFor = () => {
     if (declared) return declared;
     const main = document.querySelector('main');
     const heading = main?.querySelector('h1') || document.querySelector('h1');
-    return heading?.closest(`${detailEntity},main`) || main || document.body;
+    const scope = heading?.closest(`${detailEntity},main`);
+    if (scope?.matches('.video') && !scope.matches(detailRecord)) {
+        const article = scope.closest('article,main');
+        if (article?.matches('article')) return article;
+    }
+    return scope || main || document.body;
 };
-const visibleMetadata = (scope, related) => element => {
-    if (related?.contains(element) || !core.displayed(element) ||
-        element.closest('nav,footer,aside,.comments,[data-ad],[data-advertisement],[rel~=sponsored i]')) return false;
-    const entity = element.closest(detailEntity);
-    const header = element.closest('header,[role=banner]');
-    if (header && !entity?.contains(header)) return false;
-    return !entity || entity === scope || entity.contains(scope);
+const visibleMetadata = (scope, related) => {
+    const heading = scope.querySelector('h1');
+    return element => {
+        if (related?.contains(element) || !core.displayed(element) ||
+            element.closest('nav,[role=navigation],footer,aside,.comments,[data-ad],[data-advertisement],[rel~=sponsored i]')) return false;
+        const entity = element.closest(detailEntity);
+        const header = element.closest('header,[role=banner]');
+        if (header && !entity?.contains(header)) return false;
+        return !entity || entity.contains(scope) || entity.contains(heading);
+    };
 };
 const microdataLinks = (scope, visible, add) => {
     for (const element of scope.querySelectorAll('[itemprop=actor],[itemprop=director],[itemprop=keywords]')) {
@@ -134,9 +146,10 @@ const addDeclaredLink = (link, inScope, main, add) => {
     if (!inScope && !groupedTag && !(main && explicitTag)) return;
     const url = absolute(link.getAttribute('href').trim());
     if (!url) return;
-    const {pathname, search} = new URL(url);
+    const {pathname, search, hash} = new URL(url);
     const label = core.textOf(link, 160);
-    const tag = explicitTag || groupedTag || tagPath.test(pathname) || tagQuery.test(search) || /^#[^\s#]/.test(label);
+    const tag = explicitTag || groupedTag || tagPath.test(pathname) || tagPath.test(fragmentPath(hash)) ||
+        tagQuery.test(search) || /^#[^\s#]/.test(label);
     if (tag) add('TAG', label, url);
     else if (inScope && link.closest(about) && browseRoute.test(pathname + search)) add('CATALOG', label, url);
 };

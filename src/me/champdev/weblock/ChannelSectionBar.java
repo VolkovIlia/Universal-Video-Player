@@ -20,6 +20,8 @@ final class ChannelSectionBar extends LinearLayout {
     private static final String[] LABELS = {"Видео", "Каталоги", "Другие ссылки"};
     private final RadioButton[] buttons = new RadioButton[TYPES.length];
     private RadioButton active;
+    private View pressedTab;
+    private int pressedKey;
 
     ChannelSectionBar(Activity activity, ChannelWidgets widgets, int pad, Consumer<ChannelData.ItemType> select) {
         super(activity);
@@ -39,7 +41,8 @@ final class ChannelSectionBar extends LinearLayout {
                 new int[]{Home.BG, Home.TEXT}));
             button.setBackground(styles(widgets));
             button.setOnClickListener(v -> select.accept(type));
-            button.setOnKeyListener(ChannelSectionBar::activate);
+            button.setOnKeyListener(this::activate);
+            button.setOnFocusChangeListener((view, focused) -> { if (!focused) cancelPress(view); });
             buttons[i] = button;
             LayoutParams params = new LayoutParams(0, -1, 1);
             if (i > 0) params.leftMargin = widgets.dp(6);
@@ -52,11 +55,26 @@ final class ChannelSectionBar extends LinearLayout {
         show(null);
     }
 
-    private static boolean activate(View view, int key, KeyEvent event) {
+    private boolean activate(View view, int key, KeyEvent event) {
         if (key != KeyEvent.KEYCODE_DPAD_CENTER && key != KeyEvent.KEYCODE_ENTER &&
             key != KeyEvent.KEYCODE_NUMPAD_ENTER) return false;
-        if (event.getAction() == KeyEvent.ACTION_UP && !event.isCanceled()) view.performClick();
+        if (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) {
+            if (pressedTab != null) cancelPress(pressedTab);
+            pressedTab = view;
+            pressedKey = key;
+            view.setPressed(true);
+        }
+        if (event.getAction() == KeyEvent.ACTION_UP && view == pressedTab && key == pressedKey) {
+            cancelPress(view);
+            if (!event.isCanceled()) view.performClick();
+        }
         return true;
+    }
+
+    private void cancelPress(View view) {
+        if (view != pressedTab) return;
+        pressedTab = null;
+        view.setPressed(false);
     }
 
     static ChannelData.ItemType first(ChannelResultStore.Session session) {

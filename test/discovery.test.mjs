@@ -117,6 +117,10 @@ const posterTargets = await scan(fs.readFileSync('test/fixtures/channel/posters.
 for (const [page, poster] of [
     ['/watch/lantern', '/covers/lantern.jpg'], ['/watch/cloud', '/covers/cloud.jpg'],
     ['/watch/stone', null], ['/model/river', '/covers/river.jpg'], ['/watch/rain', '/covers/rain.jpg'],
+    ['/watch/legacy-bg', '/covers/legacy-bg.jpg'], ['/watch/legacy-background', '/covers/legacy-background.jpg'],
+    ['/watch/legacy-background-image', '/covers/legacy-background-image.jpg'], ['/watch/wide-cover', '/covers/wide-cover.jpg'],
+    ['/watch/lazy-unknown', '/covers/lazy-unknown.jpg'], ['/watch/small-only', '/covers/small-only.jpg'],
+    ['/model/maple', '/covers/maple.jpg'],
 ]) {
     const item = posterTargets.items.find(candidate => new URL(candidate.pageUrl).pathname === page);
     check(`poster for ${page}`, item?.posterUrl ? new URL(item.posterUrl).pathname : item?.posterUrl, poster);
@@ -339,18 +343,23 @@ const paging = await structure(`<!doctype html><main><article><h2><a href="/watc
 <footer><nav aria-label="Pagination"><span aria-current="page">2</span><a href="/page/1">1</a>
 <a href="/page/3">3</a><a href="/page/4">4</a></nav></footer>`);
 check('page navigation follows selected position', pathOf(paging.pagination?.url), '/page/3');
-const dynamicSearchOps = await structure(`<!doctype html>
-<button type="button" class="open-search-modal" aria-controls="dynamic-search"
-onclick="const d=document.getElementById('dynamic-search');d.innerHTML='<form class=search-form><input type=search name=q></form>';d.showModal()">Find videos</button>
-<dialog id="dynamic-search"></dialog>`);
-const dynamicSearch = dynamicSearchOps.search;
-check('dynamic search keeps the real opener', !!dynamicSearch?.opener, true);
-if (dynamicSearch) check('opener can create the search field', await evaluate(`(() => {
-    const a = ${JSON.stringify(dynamicSearch.opener.candidates[0])};
-    const i = ${JSON.stringify(dynamicSearch.locator.candidates[0])};
-    document.querySelector(a.selector).click();
-    return document.querySelector(i.selector)?.name;
-})()`), 'q');
+const dynamicModal = `<!doctype html>
+<button type="button" aria-controls="dynamic-search"
+onclick="const d=document.getElementById('dynamic-search');d.innerHTML='<form class=search-form><input type=search name=q></form>';d.showModal()">Search videos</button>
+<dialog id="dynamic-search"></dialog>`;
+const checkModalSearch = async (label, html) => {
+    const {search} = await structure(html);
+    check(`${label} enables metadata search before opening`, await evaluate('UVDiscovery.hasSearchControl()'), true);
+    check(`${label} keeps the real opener`, !!search?.opener, true);
+    if (search?.opener) check(`${label} locates the newly created search field`, await evaluate(`(() => {
+        const a = ${JSON.stringify(search.opener.candidates[0])};
+        const i = ${JSON.stringify(search.locator.candidates[0])};
+        document.querySelector(a.selector).click();
+        return document.querySelector(i.selector)?.name;
+    })()`), 'q');
+};
+await checkModalSearch('controlled modal', dynamicModal);
+await checkModalSearch('recognizable modal', dynamicModal.replace('aria-controls="dynamic-search"', 'class="open-search-modal"'));
 const declarativeNext = await structure(`<!doctype html><head><link rel="next" href="/page/4"></head>
 <body><main><a href="/watch/one">One</a></main></body>`);
 check('head rel next', pathOf(declarativeNext.pagination?.url), '/page/4');
@@ -441,16 +450,18 @@ check('all tags are exposed', manyTags.tags.length, 130);
 const manyFilters = await structure(`<!doctype html><base href="${origin}"><main>${Array.from({length: 130}, (_, i) => `<select aria-label="Filter ${i}"><option>All</option></select>`).join('')}</main>`);
 check('all filters are exposed', manyFilters.filters.length, 130);
 
+const detailSource = [scanSource, structureSource, fs.readFileSync('assets/discovery-detail.js', 'utf8')].join('\n');
 await openPage(fixture('detail'));
-await evaluate([scanSource, structureSource, fs.readFileSync('assets/discovery-detail.js', 'utf8')].join('\n') + '\ntrue');
+await evaluate(detailSource + '\ntrue');
 const detail = await evaluate('UVDiscovery.scanDetail()');
 check('details come from the current mainEntity', detail.title, 'Night walk');
 check('details have a plain description', detail.description, 'A walk at night.');
 check('metadata keeps roles, real targets, and order', detail.links.map(link =>
     `${link.role}:${link.label}:${link.url ? pathOf(link.url) + new URL(link.url).hash : '-'}`).join('|'),
     'ACTOR:Анна:/actors/anna|DIRECTOR:Анна:-|TAG:Ночь:/tags/night|CATALOG:Night walks:/search?q=night|TAG:Ночь:/tags/blue-night' +
-    '|TAG:Twilight:/search?topic=twilight&sort=new#results');
+    '|TAG:Forest:/#/tags/forest|TAG:Twilight:/search?topic=twilight&sort=new#results');
 check('disabled and decorative search controls do not enable fallback', detail.canSearch, false);
+check('disabled fields and fake or disabled openers are not listing search', await evaluate('UVDiscovery.scanStructure().search'), null);
 check('enabled site search supports fallback', await evaluate(`(() => {
     const input = document.querySelector('form[role=search] input');
     input.disabled = false;
@@ -475,6 +486,15 @@ const freshDetail = await evaluate('UVDiscovery.scanDetail()');
 check('detail records the current SPA page', pathOf(freshDetail.pageUrl), '/?fresh-detail=1');
 check('no related signal is not a generic shelf', freshDetail.related.length === 0 && !freshDetail.relatedAction, true);
 await evaluate(`history.replaceState(null, '', '/'); true;`);
+
+await openPage(`<!doctype html><main><article><div class="video"><h1>Forest path</h1>
+<span itemprop="director">Sam</span></div><div itemprop="description"><a href="/collections/woods">Woods</a></div>
+<a itemprop="actor" href="/actors/lee">Lee</a><article class="video-card"><span itemprop="actor">Other</span></article>
+</article></main>`);
+const wrappedDetail = await evaluate(detailSource + '\nUVDiscovery.scanDetail();');
+check('heading wrapper does not hide sibling article metadata or admit another card', wrappedDetail.links.map(link =>
+    `${link.role}:${link.label}:${pathOf(link.url) || '-'}`).join('|'),
+    'DIRECTOR:Sam:-|ACTOR:Lee:/actors/lee|CATALOG:Woods:/collections/woods');
 
 console.log(fails ? `\n${fails} FAILED` : '\nall discovery expectations pass');
 socket.close();

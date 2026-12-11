@@ -347,8 +347,19 @@ final class ChannelNavigator {
             fail(tx, slice.errors.get(0), null);
             return;
         }
+        if (retryWithImages(tx, slice)) return;
         if (replay != null && continueReplay(tx, slice)) return;
         publish(tx, slice);
+    }
+
+    private boolean retryWithImages(Transaction tx, ChannelData.Scan slice) {
+        if (tx.work.append || tx.destination == null || replay != null ||
+            !slice.items.isEmpty() || slice.nextCursor != null || !web.getSettings().getBlockNetworkImage()) return false;
+        // Some catalogues populate their first cards only after a page image loads.
+        web.stopLoading();
+        web.getSettings().setBlockNetworkImage(false);
+        launch(tx.work, tx.destination, tx.action, tx.input);
+        return true;
     }
 
     private void publish(Transaction tx, ChannelData.Scan slice) {

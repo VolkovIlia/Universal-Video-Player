@@ -310,6 +310,12 @@ createServer((request, response) => {
         setTimeout(() => text(response, poster, 200, 'image/svg+xml'), 6000);
         return;
     }
+    if (path === '/media-ready') return text(response, html('Catalogue initialized by image',
+        `<main id="media-items"></main><img src="/media-ready-image" alt="">` +
+        `<script>document.querySelector('img').addEventListener('load', () => {
+            document.getElementById('media-items').innerHTML = ${JSON.stringify(cards([934]))};
+        });</script>`));
+    if (path === '/media-ready-image') return text(response, poster, 200, 'image/svg+xml');
     if (path === '/slow-redirect') {
         response.writeHead(302, {Location: '/slow-document'}).end();
         return;

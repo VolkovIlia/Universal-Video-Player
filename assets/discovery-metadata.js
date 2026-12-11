@@ -122,16 +122,29 @@ const DECORATIVE_ASSET = /\/(?:emojis?|emoticons?|flags?|icons?|favicons?|logos?
 const DECORATION = /(?:^|[\s_:-])(?:emojis?|emoticons?|flags?|icons?|favicons?|logos?|sprites?|badges?)(?=$|[\s_:-])/i;
 const PORTRAIT = /(?:^|[\s_:-])(?:avatars?|authors?)(?=$|[\s_:-])/i;
 const COVER = /(?:^|[\s_:-])(?:posters?|covers?|thumb(?:nail)?s?|previews?)(?=$|[\s_:-])/i;
-const BACKGROUND_ATTRIBUTES = ['data-poster', 'data-bg', 'data-background', 'data-background-image', 'data-thumb'];
+const LEGACY_BACKGROUNDS = ['data-bg', 'data-background', 'data-background-image'];
+const BACKGROUND_ATTRIBUTES = ['data-poster', ...LEGACY_BACKGROUNDS, 'data-thumb'];
 const POSTER_NODES = 'video[poster],img,[' + BACKGROUND_ATTRIBUTES.join('],[') + ']';
 const IMAGE_ATTRIBUTES = ['data-srcset', 'data-poster', 'data-mediumthumb', 'data-src', 'data-original',
-    'data-lazy-src', 'data-echo', 'data-image', 'data-img', 'data-thumb', 'srcset'];
+    'data-lazy-src', 'data-echo', 'data-image', 'data-img', 'data-thumb'];
+const LINKED_POSTER_PRIORITY = 4;
 
 const posterAsset = (value) => {
     const url = imageUrl(value);
     if (!url) return null;
     const path = url.slice(url.indexOf('/', url.indexOf('://') + 3)).replace(/[?#].*$/, '');
     return FILLER_ASSET.test(path) || DECORATIVE_ASSET.test(path) ? null : url;
+};
+const declaredPoster = (node, attributes = BACKGROUND_ATTRIBUTES) => {
+    for (const attribute of attributes) {
+        const value = node.getAttribute(attribute);
+        if (!value) continue;
+        const match = BACKGROUND_URL.exec(value);
+        if (!match && /(?:^|[,(]\s*)(?:-[a-z]+-)?(?:linear|radial|conic)-gradient\(/i.test(value)) continue;
+        const url = posterAsset(match ? match[2] : value);
+        if (url) return url;
+    }
+    return null;
 };
 const imagePoster = (image) => {
     const picture = image.parentElement;
@@ -145,7 +158,8 @@ const imagePoster = (image) => {
         const url = posterAsset(image.getAttribute(attribute));
         if (url) return url;
     }
-    return posterAsset(image.currentSrc) || posterAsset(image.getAttribute('src'));
+    return declaredPoster(image, LEGACY_BACKGROUNDS) || posterAsset(image.getAttribute('srcset')) ||
+        posterAsset(image.currentSrc) || posterAsset(image.getAttribute('src'));
 };
 
 // Media attached to the item's destination or explicitly labelled as a cover wins over size alone.
@@ -164,46 +178,10 @@ const posterPriority = (node, {card, anchor, pageUrl, type}) => {
     }
     // A profile may use its own portrait as the catalogue cover, but not as a neighbouring video's art.
     if (portrait) return linked && type.kind === 'CATALOG' ? 1 : -1;
-    return (linked ? 4 : 0) + (labelled ? 3 : 0);
+    return (linked ? LINKED_POSTER_PRIORITY : 0) + (labelled ? 3 : 0);
 };
-const imageArea = (image) => {
-    const width = image.naturalWidth || +image.getAttribute('width');
-    const height = image.naturalHeight || +image.getAttribute('height');
-    return width * height;
-};
-const declaredPoster = (node) => {
-    for (const attribute of BACKGROUND_ATTRIBUTES) {
-        const value = node.getAttribute(attribute);
-        if (!value) continue;
-        const match = BACKGROUND_URL.exec(value);
-        if (!match && /(?:^|[,(]\s*)(?:-[a-z]+-)?(?:linear|radial|conic)-gradient\(/i.test(value)) continue;
-        const url = posterAsset(match ? match[2] : value);
-        if (url) return url;
-    }
-    return null;
-};
-const posterFor = (member) => {
+const computedBackgrounds = (member, consider) => {
     const {card} = member;
-    let best = null;
-    const consider = (url, priority, area = 0, source = 'STRUCTURAL') => {
-        if (url && (!best || priority > best.priority || (priority === best.priority && area > best.area))) {
-            best = {url, priority, area, source};
-        }
-    };
-    const considerNode = (node) => {
-        const priority = posterPriority(node, member);
-        if (priority < 0) return;
-        if (node.tagName === 'IMG') {
-            consider(imagePoster(node), priority, imageArea(node));
-            return;
-        }
-        if (node.tagName === 'VIDEO') consider(posterAsset(node.getAttribute('poster')), priority + 8, 0, 'MEDIA');
-        consider(declaredPoster(node), priority + 3);
-    };
-    considerNode(card);
-    for (const node of card.querySelectorAll(POSTER_NODES)) considerNode(node);
-    if ((best?.priority ?? -1) >= 3) return best;
-
     let backgrounds = 0;
     const considerBackground = (node) => {
         const priority = posterPriority(node, member);
@@ -217,6 +195,44 @@ const posterFor = (member) => {
         if (backgrounds >= 9) break;
         considerBackground(node);
     }
+};
+const posterFor = (member) => {
+    const {card, type} = member;
+    let best = null;
+    let smallLinked = null;
+    let hasWide = false;
+    const consider = (url, priority, area = 0, source = 'STRUCTURAL') => {
+        if (url && (!best || priority > best.priority || (priority === best.priority && area > best.area))) {
+            best = {url, priority, area, source};
+        }
+    };
+    const considerImage = (image, priority) => {
+        const url = imagePoster(image);
+        if (!url) return;
+        // A loaded placeholder does not supply dimensions for its replacement artwork.
+        const loaded = image.currentSrc === url;
+        const width = (loaded && image.naturalWidth) || +image.getAttribute('width');
+        const height = (loaded && image.naturalHeight) || +image.getAttribute('height');
+        const area = width * height;
+        if (type.kind !== 'CATALOG' && priority === LINKED_POSTER_PRIORITY &&
+            width > 0 && width <= 96 && height > 0 && height <= 96) {
+            if (!smallLinked || area > smallLinked.area) smallLinked = {url, area};
+            return;
+        }
+        if (width >= 160 && height >= 90 && width * 3 >= height * 4) hasWide = true;
+        consider(url, priority, area);
+    };
+    const considerNode = (node) => {
+        const priority = posterPriority(node, member);
+        if (priority < 0) return;
+        if (node.tagName === 'IMG') return considerImage(node, priority);
+        if (node.tagName === 'VIDEO') consider(posterAsset(node.getAttribute('poster')), priority + 8, 0, 'MEDIA');
+        consider(declaredPoster(node), priority + 3);
+    };
+    considerNode(card);
+    for (const node of card.querySelectorAll(POSTER_NODES)) considerNode(node);
+    if (!hasWide && smallLinked) consider(smallLinked.url, LINKED_POSTER_PRIORITY, smallLinked.area);
+    if ((best?.priority ?? -1) < 3) computedBackgrounds(member, consider);
     return best;
 };
 
