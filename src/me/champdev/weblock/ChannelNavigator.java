@@ -12,7 +12,7 @@ final class ChannelNavigator {
     interface Loader { void load(String url, BooleanSupplier current); }
 
     private static final long SETTLE_MS = 180;
-    private static final long WORKER_POLL_MS = 120, NEXT_SLICE_MS = 24;
+    private static final long WORKER_POLL_MS = 120;
     private static final String TIMEOUT = "Сайт не подтвердил новые результаты";
     private final ChannelFeed feed = new ChannelFeed();
     private final WebView web;
@@ -338,8 +338,9 @@ final class ChannelNavigator {
             tx.timing.progress(now());
         }
         if (slice.items.isEmpty() && slice.nextCursor != null && slice.errors.isEmpty()) {
-            long delay = slice.waiting ? WORKER_POLL_MS : NEXT_SLICE_MS;
-            web.postDelayed(() -> { if (current(tx)) read(tx, slice.nextCursor); }, delay);
+            if (slice.waiting) {
+                web.postDelayed(() -> { if (current(tx)) read(tx, slice.nextCursor); }, WORKER_POLL_MS);
+            } else read(tx, slice.nextCursor);
             return;
         }
         if (slice.items.isEmpty() && slice.nextCursor == null && !slice.errors.isEmpty()) {

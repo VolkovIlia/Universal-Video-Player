@@ -367,6 +367,7 @@ public class ChannelActivity extends Activity implements ChannelWebView.Listener
                 case android.view.KeyEvent.KEYCODE_DPAD_RIGHT:
                 case android.view.KeyEvent.KEYCODE_DPAD_CENTER:
                 case android.view.KeyEvent.KEYCODE_ENTER:
+                case android.view.KeyEvent.KEYCODE_NUMPAD_ENTER:
                     screen.ensureFocusNow();
                     break;
                 default:

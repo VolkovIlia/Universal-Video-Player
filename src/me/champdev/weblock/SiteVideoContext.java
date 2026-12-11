@@ -30,6 +30,11 @@ final class SiteVideoContext {
         return target;
     }
 
+    static Action metadataAction(ChannelDetail detail, ChannelDetail.Link link) {
+        if (link.url != null) return Action.BROWSE;
+        return detail.canSearch ? Action.SEARCH : null;
+    }
+
     static final class Choice {
         final Action action;
         final String label, url;

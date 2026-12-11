@@ -64,8 +64,7 @@ final class ChannelCards {
             art.setContentDescription(value == null ? null : value.title);
             String name = value == null ? "" : value.title;
             title.setText(name);
-            letter.setText(name.isEmpty() ? "" : name.substring(0, name.offsetByCodePoints(0, 1))
-                .toUpperCase(java.util.Locale.ROOT));
+            letter.setText(value == null ? "" : posterLetter(name));
             tags.setText(value == null ? "" : join(value.tags, 2));
             tags.setVisibility(value == null || value.tags.isEmpty() ? GONE : VISIBLE);
             ChannelPosters.load(image, letter, value == null ? null : value.posterUrl, width,
@@ -79,6 +78,18 @@ final class ChannelCards {
         }
 
         String key() { return item == null ? null : item.pageUrl; }
+    }
+
+    private static String posterLetter(String title) {
+        for (int start = 0; start < title.length();) {
+            int codePoint = title.codePointAt(start);
+            int end = start + Character.charCount(codePoint);
+            if (Character.isLetter(codePoint) && (end == title.length() || title.charAt(end) != '\uFE0F')) {
+                return title.substring(start, end).toUpperCase(java.util.Locale.ROOT);
+            }
+            start = end;
+        }
+        return "▸";
     }
 
     static View sectionLabel(Activity activity, String value) {

@@ -136,7 +136,8 @@
     <string name="player_site_actor">Actor</string>
     <string name="player_site_director">Director</string>
     <string name="player_site_tag">Tag</string>
-    <string name="player_site_link">Browse</string>
+    <string name="player_site_browse_to">Browse · %1$s</string>
+    <string name="player_site_search_for">Search site · %1$s</string>
     <string name="player_site_no_search">No search field was found on this site</string>
     <string name="player_auto_up_to">Auto · up to %1$s</string>
 </resources>

@@ -113,7 +113,18 @@ check('picture source wins over its fallback image', /large-source\.jpg$/.test(p
 check('a large poster wins over a logo image', /real-poster\.jpg$/.test(posters.items[2]?.posterUrl || ''), true);
 check('a blank lazy placeholder is skipped', /lazy-real\.jpg$/.test(posters.items[3]?.posterUrl || ''), true);
 
-const cssPoster = await scan(`<!doctype html><base href="${origin}"><main><div class="grid"><article><a href="/video/css"><div style="background-image:-webkit-linear-gradient(top, rgb(67, 73, 88), rgb(25, 27, 33))"><span>CSS card</span></div></a><h2><a href="/video/css">CSS card</a></h2></article></div></main>`);
+const posterTargets = await scan(fs.readFileSync('test/fixtures/channel/posters.html', 'utf8'));
+for (const [page, poster] of [
+    ['/watch/lantern', '/covers/lantern.jpg'], ['/watch/cloud', '/covers/cloud.jpg'],
+    ['/watch/stone', null], ['/model/river', '/covers/river.jpg'], ['/watch/rain', '/covers/rain.jpg'],
+]) {
+    const item = posterTargets.items.find(candidate => new URL(candidate.pageUrl).pathname === page);
+    check(`poster for ${page}`, item?.posterUrl ? new URL(item.posterUrl).pathname : item?.posterUrl, poster);
+}
+
+const cssPoster = await scan(`<!doctype html><base href="${origin}"><main><div class="grid"><article><a href="/video/css">
+<div data-background="linear-gradient(black, white)" style="background-image:-webkit-linear-gradient(top, rgb(67, 73, 88), rgb(25, 27, 33))"><span>CSS card</span></div>
+</a><h2><a href="/video/css">CSS card</a></h2></article></div></main>`);
 check('a CSS gradient is not a poster', cssPoster.items[0]?.posterUrl, 'null');
 
 const classified = await scan(`<!doctype html><base href="${origin}"><main><div class="grid">
@@ -436,8 +447,17 @@ const detail = await evaluate('UVDiscovery.scanDetail()');
 check('details come from the current mainEntity', detail.title, 'Night walk');
 check('details have a plain description', detail.description, 'A walk at night.');
 check('metadata keeps roles, real targets, and order', detail.links.map(link =>
-    `${link.role}:${link.label}:${pathOf(link.url) || '-'}`).join('|'),
-    'ACTOR:Анна:/actors/anna|DIRECTOR:Анна:-|TAG:Ночь:/tags/night|CATALOG:Night walks:/search?q=night|TAG:Ночь:/tags/blue-night');
+    `${link.role}:${link.label}:${link.url ? pathOf(link.url) + new URL(link.url).hash : '-'}`).join('|'),
+    'ACTOR:Анна:/actors/anna|DIRECTOR:Анна:-|TAG:Ночь:/tags/night|CATALOG:Night walks:/search?q=night|TAG:Ночь:/tags/blue-night' +
+    '|TAG:Twilight:/search?topic=twilight&sort=new#results');
+check('disabled and decorative search controls do not enable fallback', detail.canSearch, false);
+check('enabled site search supports fallback', await evaluate(`(() => {
+    const input = document.querySelector('form[role=search] input');
+    input.disabled = false;
+    const available = UVDiscovery.scanDetail().canSearch;
+    input.disabled = true;
+    return available;
+})()`), true);
 check('hidden related panel has a site action', detail.relatedAction?.value, 'related-open');
 check('hidden related candidates do not render', detail.related.length, 0);
 await evaluate(`document.querySelector('[aria-controls="next-clips"]').click(); true;`);

@@ -285,7 +285,10 @@ createServer((request, response) => {
     }
     if (path === '/tags/night') return text(response, html('Night tag', `<main>${cards([401])}</main>`));
     if (path === '/tags/blue-night') return text(response, html('Blue tag', `<main>${cards([402])}</main>`));
-    if (path === '/search') return text(response, html('Night walks', `<main>${cards([501])}</main>`));
+    if (path === '/search') {
+        const twilight = url.searchParams.get('topic') === 'twilight' && url.searchParams.get('sort') === 'new';
+        return text(response, html('Night walks', `<main>${cards(twilight ? [933] : [501])}</main>`));
+    }
     if (path === '/find') return text(response, html('Director search', `<main>${cards([601])}</main>`));
     if (path === '/watch/fern') return text(response, view('Fern grove', 'green'));
     if (path === '/video/stream' || path === '/watch/stream') return text(response, view('River walk', 'blue'));
@@ -300,6 +303,13 @@ createServer((request, response) => {
     if (path === '/scroll-named' || path === '/scroll-probe') return text(response, scrollFeed(path.endsWith('named')));
     if (path === '/scroll-window') return text(response, windowFeed);
     if (path === '/scroll-log') return text(response, 'OK', 200, 'text/plain');
+    if (path === '/slow-art') return text(response, html('Catalogue with slow decoration',
+        '<img src="/slow-catalog-decoration" width="32" height="32" alt="">' +
+        `<main>${cards([931])}</main>`));
+    if (path === '/slow-catalog-decoration') {
+        setTimeout(() => text(response, poster, 200, 'image/svg+xml'), 6000);
+        return;
+    }
     if (path === '/slow-redirect') {
         response.writeHead(302, {Location: '/slow-document'}).end();
         return;

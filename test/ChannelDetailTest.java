@@ -21,7 +21,7 @@ public final class ChannelDetailTest {
                 .put(link("ACTOR", "Анна", entry + "actor/1"))
                 .put(link("DIRECTOR", "Анна", null))
                 .put(link("TAG", "Ночь", entry + "tag/1"))
-                .put(link("TAG", "Ночь", entry + "tag/2"))
+                .put(link("TAG", "Ночь", entry + "tag/2?q=blue&sort=new#results"))
                 .put(link("CATALOG", "Unknown host", "https://site.test.example/actor/1"))
                 .put(link("ACTOR", "Credentials", "https://a@site.test/actor/1"))
                 .put(link("CATALOG", "No invented section URL", null)))
@@ -34,6 +34,16 @@ public final class ChannelDetailTest {
         check("same label can have two roles and two actual targets", result.links.size() == 4 &&
             result.links.get(0).role == ChannelDetail.Role.ACTOR && result.links.get(1).role == ChannelDetail.Role.DIRECTOR &&
             result.links.get(1).url == null && !result.links.get(2).url.equals(result.links.get(3).url));
+        check("no confirmed site search leaves unlinked metadata as text",
+            SiteVideoContext.metadataAction(result, result.links.get(1)) == null);
+        check("a tag href is a native browse action with its exact query and fragment",
+            SiteVideoContext.metadataAction(result, result.links.get(3)) == SiteVideoContext.Action.BROWSE &&
+            (entry + "tag/2?q=blue&sort=new#results").equals(result.links.get(3).url));
+        ChannelDetail searchable = ChannelDetail.parse(document.put("canSearch", true).toString(), entry, page);
+        check("only a confirmed search enables searching unlinked metadata",
+            SiteVideoContext.metadataAction(searchable, searchable.links.get(1)) == SiteVideoContext.Action.SEARCH);
+        check("a real href still wins when site search is available",
+            SiteVideoContext.metadataAction(searchable, searchable.links.get(3)) == SiteVideoContext.Action.BROWSE);
         check("related skips itself, external and duplicates", result.related.size() == 1 &&
             result.related.get(0).pageUrl.equals(entry + "watch/b") && result.relatedMore);
         check("snapshot belongs to this video", ChannelDetail.parse(document.toString(), entry, entry + "watch/c") == null);

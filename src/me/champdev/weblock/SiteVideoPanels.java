@@ -1,7 +1,11 @@
 package me.champdev.weblock;
 
 import android.graphics.Color;
+import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.StateListDrawable;
+import android.view.Gravity;
 import android.view.View;
+import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -35,6 +39,8 @@ final class SiteVideoPanels implements SiteVideoReader.Listener {
 
     void info() { open(Mode.INFO); }
     void related() { open(Mode.RELATED); }
+
+    boolean showingInfo() { return mode == Mode.INFO; }
 
     private void open(Mode wanted) {
         if (mode == wanted) { player.closePanel(); return; }
@@ -105,16 +111,43 @@ final class SiteVideoPanels implements SiteVideoReader.Listener {
             }
         };
         LinearLayout details = column();
+        Button first = addMetadataActions(details);
         if (!detail.description.isEmpty()) details.addView(text(detail.description, 14));
         if (detail.description.isEmpty() && detail.links.isEmpty()) details.addView(text(App.t(R.string.player_site_no_info), 14));
         for (ChannelDetail.Link link : detail.links) {
-            String role = App.t(roleLabel(link.role));
-            details.addView(button(role + ": " + link.label, () -> choose(link.url == null
-                ? SiteVideoContext.Action.SEARCH : SiteVideoContext.Action.BROWSE, link.label, link.url)));
+            if (SiteVideoContext.metadataAction(detail, link) == null) details.addView(text(metadataLabel(link), 14));
         }
         scroll.addView(details);
         panel.addView(scroll);
         player.installBottomPanel(panel);
+        if (first != null) {
+            first.setFocusableInTouchMode(true);
+            first.requestFocus();
+        } else scroll.requestFocus();
+    }
+
+    private Button addMetadataActions(LinearLayout details) {
+        Button first = null;
+        for (ChannelDetail.Link link : detail.links) {
+            SiteVideoContext.Action action = SiteVideoContext.metadataAction(detail, link);
+            if (action == null) continue;
+            int format = action == SiteVideoContext.Action.SEARCH ? R.string.player_site_search_for : R.string.player_site_browse_to;
+            Button row = button(App.t(format, metadataLabel(link)), () -> choose(action, link.label, link.url));
+            details.addView(row);
+            if (first == null) first = row;
+        }
+        return first;
+    }
+
+    private static String metadataLabel(ChannelDetail.Link link) {
+        int role;
+        switch (link.role) {
+            case ACTOR: role = R.string.player_site_actor; break;
+            case DIRECTOR: role = R.string.player_site_director; break;
+            case TAG: role = R.string.player_site_tag; break;
+            default: return link.label;
+        }
+        return App.t(role) + ": " + link.label;
     }
 
     @Override public void error() {
@@ -178,22 +211,26 @@ final class SiteVideoPanels implements SiteVideoReader.Listener {
         return view;
     }
 
-    private TextView button(String label, Runnable action) {
-        TextView view = text(label, 15);
-        view.setMinHeight(player.dp(44));
-        view.setGravity(android.view.Gravity.CENTER_VERTICAL);
-        view.setBackgroundResource(android.R.drawable.list_selector_background);
+    private Button button(String label, Runnable action) {
+        Button view = new Button(player);
+        view.setText(label);
+        view.setTextSize(15);
+        view.setTextColor(Color.WHITE);
+        view.setAllCaps(false);
+        view.setMinHeight(player.dp(48));
+        view.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+        view.setPadding(player.dp(10), player.dp(5), player.dp(10), player.dp(5));
+        StateListDrawable background = new StateListDrawable();
+        GradientDrawable focused = Home.rounded(0x29FFFFFF, player.dp(8));
+        focused.setStroke(player.dp(2), Color.WHITE);
+        background.addState(new int[]{android.R.attr.state_focused}, focused);
+        background.addState(new int[]{android.R.attr.state_pressed}, Home.rounded(0x40FFFFFF, player.dp(8)));
+        background.addState(new int[0], Home.rounded(0x1FFFFFFF, player.dp(8)));
+        view.setBackground(background);
         view.setFocusable(true);
+        view.setFocusableInTouchMode(App.tv);
         view.setOnClickListener(v -> action.run());
         return view;
     }
 
-    private static int roleLabel(ChannelDetail.Role role) {
-        switch (role) {
-            case ACTOR: return R.string.player_site_actor;
-            case DIRECTOR: return R.string.player_site_director;
-            case TAG: return R.string.player_site_tag;
-            default: return R.string.player_site_link;
-        }
-    }
 }

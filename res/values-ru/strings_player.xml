@@ -10,6 +10,7 @@
     <string name="player_site_actor">Актёр</string>
     <string name="player_site_director">Режиссёр</string>
     <string name="player_site_tag">Тег</string>
-    <string name="player_site_link">Каталог</string>
+    <string name="player_site_browse_to">Открыть · %1$s</string>
+    <string name="player_site_search_for">Поиск по сайту · %1$s</string>
     <string name="player_site_no_search">На этом сайте не найдено поле поиска</string>
 </resources>

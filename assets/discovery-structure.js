@@ -43,7 +43,8 @@ const searchOpener = input => {
     const openers = document.querySelectorAll('button[aria-controls],[role=button][aria-controls],.open-search-modal');
     const modals = document.querySelectorAll('dialog .search-form,[role=dialog] .search-form,.search-modal .search-form');
     for (const el of openers) {
-        if (!displayed(el) || modal.contains(el) || (el.form && el.type === 'submit')) continue;
+        if (!displayed(el) || el.closest(':disabled,[aria-disabled=true],[inert]') ||
+            modal.contains(el) || (el.form && el.type === 'submit')) continue;
         if ((target && el.getAttribute('aria-controls') === target) ||
             (modals.length === 1 && el.matches('.open-search-modal'))) return locator(el, null);
     }
@@ -64,11 +65,20 @@ const dynamicSearch = () => {
     }
     return null;
 };
+const usableSearch = input => !input.readOnly && !input.matches(':disabled') && !input.closest('[inert]');
+const hasSearchControl = () => {
+    for (const input of document.querySelectorAll('input:not([type]),input[type=text i],input[type=search i],textarea')) {
+        if (usableSearch(input) && classify(input)?.kind === 'SEARCH' &&
+            (displayed(input) || searchOpener(input))) return true;
+    }
+    return false;
+};
 const buildSearch = inputs => {
     let input = null;
     let opener = null;
     let rank = -1;
     for (const el of inputs) {
+        if (!usableSearch(el)) continue;
         const visible = displayed(el);
         const trigger = visible ? null : searchOpener(el);
         if (!visible && !trigger) continue;
@@ -196,4 +206,5 @@ const scanStructure = raw => {
         stats: {elementsVisited: stats.visited, truncated: stats.truncated, elapsedMs: stats.elapsedMs}};
 };
 window.UVDiscovery.scanStructure = scanStructure;
+window.UVDiscovery.hasSearchControl = hasSearchControl;
 }

@@ -61,7 +61,7 @@ final class ChannelWebView {
         String normalized = SiteAddress.normalize(url);
         if (normalized == null) { listener.onChannelError("Некорректный адрес сайта"); return; }
         detailTicket++;
-        detail = false;
+        if (detail) setDetail(false);
         origin = knownOrigin == null ? SiteAddress.origin(normalized) : knownOrigin;
         blockedUrl = null;
         directLoads = Warp.state == Warp.State.OFF || Warp.state == Warp.State.FAILED;
@@ -72,7 +72,8 @@ final class ChannelWebView {
         navigator.stop();
         web.stopLoading();
         int ticket = ++detailTicket;
-        detail = true; handed = false; autoFollowed = false; captureQueued = false;
+        setDetail(true);
+        handed = false; autoFollowed = false; captureQueued = false;
         blockedUrl = null; videoAttempts = 0;
         detailType = item.itemType;
         pageUrl = item.pageUrl;
@@ -95,11 +96,19 @@ final class ChannelWebView {
     void loadMore(boolean manual) { navigator.more(manual); }
     void retry() {
         if (detail) {
-            detail = false;
+            setDetail(false);
             detailTicket++;
         }
         blockedUrl = null;
         navigator.retry();
+    }
+
+    private void setDetail(boolean playing) {
+        detail = playing;
+        WebSettings settings = web.getSettings();
+        // The native list fetches only the visible posters; its hidden WebView reads markup.
+        settings.setBlockNetworkImage(!playing);
+        settings.setMediaPlaybackRequiresUserGesture(!playing);
     }
 
     private void configure() {
@@ -107,7 +116,7 @@ final class ChannelWebView {
         settings.setJavaScriptEnabled(true);
         settings.setDomStorageEnabled(true);
         settings.setDatabaseEnabled(true);
-        settings.setMediaPlaybackRequiresUserGesture(false);
+        setDetail(false);
         settings.setSupportMultipleWindows(false);
         settings.setUseWideViewPort(true);
         settings.setLoadWithOverviewMode(true);
@@ -118,6 +127,8 @@ final class ChannelWebView {
         CookieManager.getInstance().setAcceptThirdPartyCookies(web, true);
         web.setBackgroundColor(Home.BG);
         web.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+        web.setFocusableInTouchMode(false);
+        web.setFocusable(false);
         web.setWebViewClient(new Client());
         web.setWebChromeClient(new Chrome());
     }
@@ -303,7 +314,7 @@ final class ChannelWebView {
             if (!currentDetail(ticket)) return;
             detailType = ChannelData.ItemType.read(JsonWire.unwrap(value));
             if (detailType == ChannelData.ItemType.CATALOG) {
-                detail = false;
+                setDetail(false);
                 listener.onInferredCatalog(pageUrl);
             } else queueCapture(1000);
         });

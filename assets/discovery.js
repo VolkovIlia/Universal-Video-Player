@@ -359,7 +359,7 @@ const isGrid = (parent, grids) => {
 const structuralItem = member => {
     const url = new URL(member.pageUrl);
     const {card, anchor, type, credible, repeated} = member;
-    const poster = window.UVDiscoveryCore.posterFor(card);
+    const poster = window.UVDiscoveryCore.posterFor(member);
     const title = titleFor(card, anchor);
     const duration = secondsText(textOf(card, 1000));
     const description = descriptionFor(card);
@@ -389,8 +389,13 @@ const cardMember = (anchor, article, grids) => {
     }
     return article;
 };
-const describeCandidate = (card, anchor, primary, known, grids) => {
-    const type = window.UVDiscoveryCore.classify(anchor, {card, url: primary.parsed});
+const describeCandidate = (card, element, known, grids, seenCards) => {
+    const api = window.UVDiscoveryCore;
+    const anchor = api.primaryLink(card, element);
+    const primary = anchor && linkable(anchor);
+    if (!primary) return null;
+    seenCards?.add(card);
+    const type = api.classify(anchor, {card, url: primary.parsed});
     if (!type) return null;
     const repeated = isGrid(card.parentElement, grids);
     const credible = !!known || !!closest(anchor, 'h1,h2,h3,h4,h5,h6,[role=heading]') ||
@@ -403,15 +408,14 @@ const cardCandidate = (element, grids, seenCards) => {
     const api = window.UVDiscoveryCore;
     if (element.tagName !== 'A' || !element.hasAttribute('href')) return null;
     const linked = linkable(element);
-    if (!linked || !api.permittedCardLink(element, api.classify(element, {url: linked.parsed}))) return null;
+    if (!linked) return null;
     const known = api.explicitCard(element);
-    const card = known ? cardMember(element, known, grids) : container(element, grids);
-    if (seenCards?.has(card) || !displayed(card)) return null;
-    const anchor = api.primaryLink(card, element);
-    const primary = anchor && linkable(anchor);
-    if (!primary) return null;
-    seenCards?.add(card);
-    return describeCandidate(card, anchor, primary, known, grids);
+    const member = known && seenCards ? cardMember(element, known, grids) : null;
+    if (member && seenCards.has(member)) return null;
+    if (!api.permittedCardLink(element, api.classify(element, {url: linked.parsed}))) return null;
+    const card = member || (known ? cardMember(element, known, grids) : container(element, grids));
+    if ((!member && seenCards?.has(card)) || !displayed(card)) return null;
+    return describeCandidate(card, element, known, grids, seenCards);
 };
 function* structuralItems(root) {
     const seenCards = new WeakSet();

@@ -6,6 +6,7 @@ import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.StateListDrawable;
 import android.view.Gravity;
+import android.view.KeyEvent;
 import android.view.View;
 import android.widget.LinearLayout;
 import android.widget.RadioButton;
@@ -38,12 +39,24 @@ final class ChannelSectionBar extends LinearLayout {
                 new int[]{Home.BG, Home.TEXT}));
             button.setBackground(styles(widgets));
             button.setOnClickListener(v -> select.accept(type));
+            button.setOnKeyListener(ChannelSectionBar::activate);
             buttons[i] = button;
             LayoutParams params = new LayoutParams(0, -1, 1);
             if (i > 0) params.leftMargin = widgets.dp(6);
             addView(button, params);
         }
+        for (int i = 1; i < buttons.length; i++) {
+            buttons[i - 1].setNextFocusRightId(buttons[i].getId());
+            buttons[i].setNextFocusLeftId(buttons[i - 1].getId());
+        }
         show(null);
+    }
+
+    private static boolean activate(View view, int key, KeyEvent event) {
+        if (key != KeyEvent.KEYCODE_DPAD_CENTER && key != KeyEvent.KEYCODE_ENTER &&
+            key != KeyEvent.KEYCODE_NUMPAD_ENTER) return false;
+        if (event.getAction() == KeyEvent.ACTION_UP && !event.isCanceled()) view.performClick();
+        return true;
     }
 
     static ChannelData.ItemType first(ChannelResultStore.Session session) {
