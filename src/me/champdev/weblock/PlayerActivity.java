@@ -75,6 +75,7 @@ public class PlayerActivity extends Activity {
     static final int GESTURE_BAR_DP = 140;
     /** The page's stream kept failing: ask the channel to open the item again and get a fresh URL. */
     static final int RESULT_SOURCE_RETRY = 2;
+    static final int RESULT_SITE_ACTION = 3;
 
     ExoPlayer player;
     SurfaceView surface;
@@ -94,6 +95,9 @@ public class PlayerActivity extends Activity {
     LinearLayout chipRow;
     final List<LinearLayout> chips = new ArrayList<>();
     LinearLayout chipCast, chipRotate, chipEpisodes, chipPrev, chipNext, chipDub, chipServers, chipQuality, chipAudio, chipSubs, chipDownload, chipMore;
+    LinearLayout chipSiteInfo, chipSiteRelated;
+    private SiteVideoPanels sitePanels;
+    private Runnable shelfGrowth;
     Catalog.Title seriesInfo;   // the series playing, with its episodes (for Episodes and Next)
     View panel;                 // the Episodes list, over the video
     boolean shelfOpen;          // the panel is the strip of cards along the bottom (the controls stay on with it)
@@ -176,6 +180,8 @@ public class PlayerActivity extends Activity {
         // The manifest says fullUser: a phone opens the player the way it is held (no landscape flash), a TV is landscape anyway.
         // The Full screen button turns a phone by hand.
         if (getIntent().hasExtra("mime")) sibs = Iptv.siblings(channel());   // a live channel: its neighbours
+        SiteVideoContext site = SiteVideoContext.read(getIntent());
+        if (site != null && !getIntent().hasExtra("mime")) sitePanels = new SiteVideoPanels(this, site);
         buildUi();
         routeThroughWarp();
         startPlayer(url);
@@ -248,23 +254,14 @@ public class PlayerActivity extends Activity {
      * `kind`: 0 = wide tiles with a logo, 1 = upright posters, 2 = wide pictures. The buttons move up and sit above it. Left/Right move, OK picks, Back or a tap outside closes. `current` is marked.
      */
     void shelf(String title, int n, int kind, java.util.function.IntFunction<String[]> item, java.util.function.IntConsumer pick, int current) {
+        shelf(title, () -> n, kind, item, pick, current, null);
+    }
+
+    void shelf(String title, java.util.function.IntSupplier count, int kind, java.util.function.IntFunction<String[]> item,
+               java.util.function.IntConsumer pick, int current, Runnable more) {
         boolean posters = kind == 1;
-        FrameLayout root = (FrameLayout) controls.getParent();
-        if (panel != null) root.removeView(panel);
-        // The title and the buttons (Previous, Next...) stay on screen: they move up and the strip takes the bottom edge
-        showControls();
-        rowFocus(false);
-        controls.setVisibility(View.VISIBLE);
-        tip.setVisibility(View.GONE);
-        hideAt = Long.MAX_VALUE;
         LinearLayout p = new LinearLayout(this);
         p.setOrientation(LinearLayout.VERTICAL);
-        p.setClickable(true);   // a tap on the strip is not a tap on the picture
-        p.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, new int[]{0x73000000, 0x99000000}));   // see-through: the picture shows behind the cards
-        p.setPadding(0, dp(8), 0, dp(12));
-        p.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> bottomBar.setTranslationY(t - b));   // the buttons ride on top of it
-        // One shade from the buttons down: the bar's fade ends where the strip's begins (no darker band between them)
-        bottomBar.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, new int[]{0x00000000, 0x73000000}));
         TextView head = new TextView(this);
         head.setText(title);
         head.setTextColor(Color.WHITE);
@@ -319,7 +316,11 @@ public class PlayerActivity extends Activity {
                 card.setOnFocusChangeListener((v, has) -> {
                     art.setForeground(has ? white : at == current ? ring : null);
                     if (has) hs.smoothScrollTo(Math.max(0, v.getLeft() - hs.getWidth() / 2 + w / 2), 0);
-                    if (has && at >= built[0] - 8 && built[0] < n) grow[0].accept(Math.min(n, built[0] + 60));
+                    if (has && at >= built[0] - 4) {
+                        int n = count.getAsInt();
+                        if (built[0] < n) grow[0].accept(Math.min(n, built[0] + 60));
+                        else if (more != null) more.run();
+                    }
                 });
                 card.setOnClickListener(v -> { closePanel(); pick.accept(at); });
                 LinearLayout.LayoutParams cp = new LinearLayout.LayoutParams(-2, -2);
@@ -329,13 +330,46 @@ public class PlayerActivity extends Activity {
             }
             built[0] = to;
         };
-        grow[0].accept(Math.min(n, Math.max(80, current + 40)));
+        grow[0].accept(Math.min(count.getAsInt(), more == null ? Math.max(80, current + 40) : 24));
         hs.addView(row);
         p.addView(hs);
+        installBottomPanel(p);
+        Runnable edge = () -> {
+            if (panel != p || hs.getWidth() == 0 || row.getWidth() - hs.getScrollX() - hs.getWidth() > 2 * w) return;
+            int n = count.getAsInt();
+            if (built[0] < n) grow[0].accept(Math.min(n, built[0] + 24));
+            else if (more != null) more.run();
+        };
+        shelfGrowth = () -> { grow[0].accept(Math.min(count.getAsInt(), built[0] + 24)); hs.post(edge); };
+        hs.setOnScrollChangeListener((v, x, y, oldX, oldY) -> edge.run());
+        if (more != null) hs.post(edge);
+        if (start[0] != null && App.tv) {
+            View first = start[0];
+            first.post(() -> {
+                hs.scrollTo(Math.max(0, first.getLeft() - hs.getWidth() / 2 + w / 2), 0);
+                first.requestFocus();
+            });
+        }
+    }
+
+    void extendShelf() { if (shelfGrowth != null) shelfGrowth.run(); }
+
+    void installBottomPanel(LinearLayout p) {
+        FrameLayout root = (FrameLayout) controls.getParent();
+        if (panel != null) root.removeView(panel);
+        shelfGrowth = null;
+        showControls();
+        rowFocus(false);
+        tip.setVisibility(View.GONE);
+        hideAt = Long.MAX_VALUE;
+        p.setClickable(true);
+        p.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, new int[]{0xA0000000, 0xC0000000}));
+        p.setPadding(0, dp(8), 0, dp(12));
+        p.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> bottomBar.setTranslationY(t - b));
+        bottomBar.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, new int[]{0x00000000, 0xA0000000}));
         root.addView(p, new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM));
         panel = p;
         shelfOpen = true;
-        if (start[0] != null) { View f = start[0]; f.post(() -> { hs.scrollTo(Math.max(0, f.getLeft() - hs.getWidth() / 2 + w / 2), 0); f.requestFocus(); }); }
     }
 
     int dp(float v) { return Home.dp(this, v); }
@@ -589,9 +623,12 @@ public class PlayerActivity extends Activity {
         chipAudio = chip(R.drawable.ic_p_language, () -> pickTrack(player.getCurrentTracks(), C.TRACK_TYPE_AUDIO, App.t(R.string.player_audio), false));
         chipDub = chip(R.drawable.ic_p_language, this::pickSubDub);
         chipEpisodes = chip(R.drawable.ic_p_episodes, () -> {
-            if (shelfOpen) { closePanel(); return; }   // pressed again: the strip closes
+            if (sitePanels != null && seriesInfo == null) { sitePanels.related(); return; }
+            if (shelfOpen) { closePanel(); return; }
             if (sibs.size() > 1) channelsShelf(); else if (seriesInfo != null) episodesPanel(); else moreShelf();
         });
+        chipSiteInfo = chip(R.drawable.ic_info, () -> { if (sitePanels != null) sitePanels.info(); });
+        chipSiteRelated = chip(R.drawable.ic_p_more, () -> { if (sitePanels != null) sitePanels.related(); });
         chipServers = chip(R.drawable.ic_p_servers, () -> pickServer());
         chipSubs = chip(R.drawable.ic_p_subs, () -> pickTrack(player.getCurrentTracks(), C.TRACK_TYPE_TEXT, App.t(R.string.player_subtitles), true));
         chipDownload = chip(R.drawable.ic_download, this::confirmDownload);
@@ -1027,7 +1064,10 @@ public class PlayerActivity extends Activity {
         Iptv.Channel up = channelStep(1), dn = channelStep(-1);   // a live channel: the same three buttons move through its category
         show(chipPrev, prev != null || dn != null, prev != null ? App.t(R.string.player_prev_episode, prev[0], prev[1]) : dn != null ? dn.name : "");
         boolean movie = seriesInfo == null && !getIntent().hasExtra("mime");   // a movie: the same button offers other movies
-        show(chipEpisodes, seriesInfo != null || up != null || movie, App.t(up != null ? R.string.player_channels : movie ? R.string.player_more_watch : R.string.player_episodes));
+        show(chipEpisodes, seriesInfo != null || up != null || movie, App.t(up != null ? R.string.player_channels :
+            !movie ? R.string.player_episodes : sitePanels != null ? R.string.player_site_related : R.string.player_more_watch));
+        show(chipSiteInfo, sitePanels != null, App.t(R.string.player_site_info));
+        show(chipSiteRelated, sitePanels != null && seriesInfo != null, App.t(R.string.player_site_related));
         show(chipNext, next != null || up != null, next != null ? App.t(R.string.player_next_episode, next[0], next[1]) : up != null ? up.name : "");
         String sd = subDubNow();
         show(chipDub, subDub().size() >= 2, App.t(R.string.player_sub_dub, sd));
@@ -2167,6 +2207,8 @@ public class PlayerActivity extends Activity {
         if (panel == null) return;
         ((android.view.ViewGroup) panel.getParent()).removeView(panel);
         panel = null;
+        shelfGrowth = null;
+        if (sitePanels != null) sitePanels.closed();
         bottomBar.setTranslationY(0);
         bottomBar.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, new int[]{0x00000000, 0xCC000000}));
         if (shelfOpen) { shelfOpen = false; showControls(); }   // the controls were held open for the strip: their timer runs again
@@ -2674,6 +2716,7 @@ public class PlayerActivity extends Activity {
     }
 
     @Override protected void onDestroy() {
+        if (sitePanels != null) sitePanels.closed();
         try { unregisterReceiver(pipToggle); } catch (IllegalArgumentException ignored) { }
         if (current == this) current = null;
         scrobble("stop");

@@ -21,8 +21,7 @@ public class ChannelWebViewTest {
         int errors;
 
         @Override public void onLoading(String message) { }
-        @Override public void onChannel(ChannelData.Scan scan, ChannelData.Structure structure, boolean append) { }
-        @Override public void onStructureChanged() { }
+        @Override public boolean onChannel(ChannelData.Scan scan, ChannelData.Structure structure, boolean append) { return true; }
         @Override public void onPaginationLoading() { }
         @Override public void onPaginationEnd() { }
         @Override public void onPaginationError(String message) { }

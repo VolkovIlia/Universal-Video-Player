@@ -15,9 +15,17 @@ final class ChannelPosters {
     private ChannelPosters() { }
 
     static void load(ImageView image, View placeholder, String url, int width, String referer) {
-        if (url == null || url.isEmpty()) return;
+        if (url == null || url.isEmpty()) {
+            image.setTag(null);
+            image.setImageDrawable(null);
+            placeholder.setVisibility(View.VISIBLE);
+            return;
+        }
         String key = url + "@" + width;
+        if (key.equals(image.getTag())) return;
         image.setTag(key);
+        image.setImageDrawable(null);
+        placeholder.setVisibility(View.VISIBLE);
         android.graphics.Bitmap cached = Home.images.get(key);
         if (cached != null) {
             image.setImageBitmap(cached);

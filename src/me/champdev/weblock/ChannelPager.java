@@ -1,8 +1,6 @@
 package me.champdev.weblock;
 
 import android.app.Activity;
-import android.graphics.Typeface;
-import android.graphics.drawable.GradientDrawable;
 import android.view.Gravity;
 import android.view.View;
 import android.widget.LinearLayout;
@@ -13,82 +11,54 @@ import android.widget.TextView;
 final class ChannelPager {
     private ChannelPager() { }
 
-    static View footer(Activity activity, boolean loading, boolean failed, String message,
-                       boolean ended, boolean hasMore, int count, Runnable retry) {
-        if (loading) {
-            LinearLayout row = new LinearLayout(activity);
-            row.setGravity(Gravity.CENTER_VERTICAL);
-            row.setPadding(dp(activity, 8), dp(activity, 20), dp(activity, 8), dp(activity, 20));
-            ProgressBar bar = new ProgressBar(activity);
-            row.addView(bar, new LinearLayout.LayoutParams(dp(activity, 28), dp(activity, 28)));
-            TextView label = text(activity, "Загружаю следующую страницу…", 14);
-            label.setPadding(dp(activity, 12), 0, 0, 0);
-            row.addView(label);
-            return row;
+    static View footer(Activity activity, ChannelWidgets widgets, boolean loading, String status, boolean failed,
+                       String message, boolean ended, boolean hasMore, int count, ChannelData.ItemType section,
+                       Runnable load) {
+        if (loading) return progress(activity, widgets, status);
+        if (failed && message != null) return action(activity, widgets, message, "Повторить загрузку", load);
+        if (hasMore && (count == 0 || section != ChannelData.ItemType.VIDEO)) {
+            return action(activity, widgets, count == 0 ? "Пока нет карточек в этом разделе" : null,
+                "Загрузить ещё", load);
         }
-        if (failed && message != null) {
-            LinearLayout box = new LinearLayout(activity);
-            box.setOrientation(LinearLayout.VERTICAL);
-            box.setPadding(dp(activity, 8), dp(activity, 20), dp(activity, 8), dp(activity, 20));
-            box.addView(text(activity, message, 14));
-            TextView again = text(activity, "Повторить загрузку", 13);
-            again.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-            again.setTextColor(Home.TEXT);
-            again.setGravity(Gravity.CENTER);
-            again.setPadding(dp(activity, 14), dp(activity, 9), dp(activity, 14), dp(activity, 9));
-            GradientDrawable bg = new GradientDrawable();
-            bg.setColor(Home.CARD);
-            bg.setCornerRadius(dp(activity, 10));
-            again.setBackground(bg);
-            again.setFocusable(true);
-            again.setClickable(true);
-            again.setOnClickListener(v -> retry.run());
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, dp(activity, 44));
-            lp.topMargin = dp(activity, 8);
-            box.addView(again, lp);
-            return box;
+        if (!ended && !hasMore) return new View(activity);
+        String label = hasMore ? "Прокрутите для загрузки" :
+            count == 0 ? empty(section) : "Конец ленты · Собрано: " + count;
+        TextView text = widgets.text(label, 13, Home.MUTED, false);
+        text.setGravity(Gravity.CENTER);
+        text.setPadding(0, widgets.dp(22), 0, widgets.dp(12));
+        return text;
+    }
+
+    private static String empty(ChannelData.ItemType section) {
+        switch (section) {
+            case CATALOG: return "Каталоги не найдены";
+            case UNKNOWN: return "Других ссылок нет";
+            default: return "Видео не найдены";
         }
-        if (ended && count > 0) {
-            TextView end = text(activity, "Конец ленты", 13);
-            end.setGravity(Gravity.CENTER);
-            end.setPadding(0, dp(activity, 22), 0, dp(activity, 12));
-            return end;
-        }
-        if (hasMore) return more(activity, retry);
-        return new View(activity);
     }
 
-    private static View more(Activity activity, Runnable retry) {
-        TextView more = text(activity, "Загрузить ещё", 13);
-        more.setGravity(Gravity.CENTER);
-        more.setPadding(0, dp(activity, 18), 0, dp(activity, 10));
-        more.setFocusable(true);
-        more.setClickable(true);
-        more.setOnFocusChangeListener((v, focused) -> {
-            more.setTextColor(focused ? Home.TEXT : Home.MUTED);
-            if (focused) retry.run();
-        });
-        more.setOnClickListener(v -> retry.run());
-        return more;
+    private static View progress(Activity activity, ChannelWidgets widgets, String status) {
+        LinearLayout row = new LinearLayout(activity);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(widgets.dp(8), widgets.dp(20), widgets.dp(8), widgets.dp(20));
+        ProgressBar bar = new ProgressBar(activity);
+        row.addView(bar, new LinearLayout.LayoutParams(widgets.dp(28), widgets.dp(28)));
+        TextView label = widgets.text(status == null ? "Загружаю следующую страницу…" : status, 14, Home.MUTED, false);
+        label.setPadding(widgets.dp(12), 0, 0, 0);
+        row.addView(label);
+        return row;
     }
 
-    static void prefetch(android.widget.ScrollView scroller, boolean allowed, Runnable load) {
-        if (!allowed || scroller.getHeight() <= 0) return;
-        View child = scroller.getChildAt(0);
-        if (child == null) return;
-        int remaining = child.getBottom() - scroller.getScrollY() - scroller.getHeight();
-        if (remaining < scroller.getHeight() * 2) load.run();
-    }
-
-    private static TextView text(Activity activity, String value, float size) {
-        TextView view = new TextView(activity);
-        view.setText(value);
-        view.setTextSize(size);
-        view.setTextColor(Home.MUTED);
-        return view;
-    }
-
-    private static int dp(Activity activity, int value) {
-        return Math.round(value * activity.getResources().getDisplayMetrics().density);
+    private static View action(Activity activity, ChannelWidgets widgets, String message, String label, Runnable run) {
+        LinearLayout box = new LinearLayout(activity);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(widgets.dp(8), widgets.dp(12), widgets.dp(8), widgets.dp(12));
+        if (message != null) box.addView(widgets.text(message, 14, Home.MUTED, false));
+        TextView button = widgets.action(label, false);
+        button.setOnClickListener(v -> run.run());
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-2, widgets.dp(44));
+        if (message != null) params.topMargin = widgets.dp(8);
+        box.addView(button, params);
+        return box;
     }
 }

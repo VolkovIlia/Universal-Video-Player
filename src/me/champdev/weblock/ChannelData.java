@@ -16,11 +16,18 @@ import java.util.Set;
 /** Strict projection of discovery.js and discovery-structure.js into the app's channel model. */
 final class ChannelData {
     static final int MAX_PAYLOAD_BYTES = 2 * 1024 * 1024;
-    private static final int MAX_ITEMS = 1000;
     private static final int MAX_CANDIDATES = 16;
     private static final int MAX_OPERATIONS = 300;
 
     enum Kind { CATEGORY, TAG, FILTER, SORT, SEARCH, PAGINATION }
+    enum ItemType {
+        VIDEO, CATALOG, UNKNOWN;
+
+        static ItemType read(String value) {
+            ItemType parsed = enumValue(ItemType.class, value);
+            return parsed == null ? UNKNOWN : parsed;
+        }
+    }
     enum Interaction { CLICK, TYPE_AND_SUBMIT, SELECT, TOGGLE, SCROLL }
 
     static final class Result<T> {
@@ -36,13 +43,13 @@ final class ChannelData {
     }
 
     static final class Candidate {
-        final String id, name, href, structuralSignature;
+        final String id, name, href, selector;
 
-        Candidate(String id, String name, String href, String structuralSignature) {
+        Candidate(String id, String name, String href, String selector) {
             this.id = id;
             this.name = name;
             this.href = href;
-            this.structuralSignature = structuralSignature;
+            this.selector = selector;
         }
     }
 
@@ -74,13 +81,15 @@ final class ChannelData {
     }
 
     static final class Item {
-        final String localId, id, title, pageUrl, posterUrl;
-        final long durationSeconds;
+        final String localId, id, pageUrl, referer;
+        String title, posterUrl, description;
+        long durationSeconds;
         final List<String> tags;
-        boolean catalog;
+        ItemType itemType;
+        int fieldRanks, typeStrength;
 
         Item(String localId, String id, String title, String pageUrl, String posterUrl,
-             long durationSeconds, List<String> tags, boolean catalog) {
+             long durationSeconds, List<String> tags, ItemType itemType, String referer) {
             this.localId = localId;
             this.id = id;
             this.title = title;
@@ -88,33 +97,46 @@ final class ChannelData {
             this.posterUrl = posterUrl;
             this.durationSeconds = durationSeconds;
             this.tags = tags;
-            this.catalog = catalog;
+            this.itemType = itemType;
+            this.referer = referer;
         }
     }
 
     static final class Scan {
         final String documentUrl;
         final List<Item> items;
+        final ItemType documentType;
+        final String unavailable, nextCursor;
+        final List<String> errors;
+        final boolean preview, waiting;
+        final long progress;
 
         Scan(String documentUrl, List<Item> items) {
+            this(documentUrl, items, ItemType.UNKNOWN, null, null, java.util.Collections.emptyList());
+        }
+
+        Scan(String documentUrl, List<Item> items, ItemType documentType, String unavailable,
+             String nextCursor, List<String> errors) {
+            this(documentUrl, items, documentType, unavailable, nextCursor, errors, false);
+        }
+
+        Scan(String documentUrl, List<Item> items, ItemType documentType, String unavailable,
+             String nextCursor, List<String> errors, boolean preview) {
+            this(documentUrl, items, documentType, unavailable, nextCursor, errors, preview, false, 0);
+        }
+
+        Scan(String documentUrl, List<Item> items, ItemType documentType, String unavailable,
+             String nextCursor, List<String> errors, boolean preview, boolean waiting, long progress) {
             this.documentUrl = documentUrl;
             this.items = items;
+            this.documentType = documentType;
+            this.unavailable = unavailable;
+            this.nextCursor = nextCursor;
+            this.errors = errors;
+            this.preview = preview;
+            this.waiting = waiting;
+            this.progress = progress;
         }
-    }
-
-    static boolean sameItems(Scan left, Scan right) {
-        if (left == null || right == null || left.items.size() != right.items.size()) return false;
-        if (left.items.isEmpty()) return true;
-        return left.items.get(0).pageUrl.equals(right.items.get(0).pageUrl)
-            && left.items.get(left.items.size() - 1).pageUrl
-            .equals(right.items.get(right.items.size() - 1).pageUrl);
-    }
-
-    static String contentKey(Item item) {
-        String title = item.title.replaceAll("\\s+", " ").trim().toLowerCase(Locale.ROOT);
-        if (item.durationSeconds >= 0) return title + "|d:" + item.durationSeconds;
-        if (item.posterUrl != null) return title + "|p:" + item.posterUrl.replaceAll("[?#].*$", "");
-        return title + "|u:" + item.pageUrl;
     }
 
     static final class Structure {
@@ -139,31 +161,32 @@ final class ChannelData {
         Result<JSONObject> decoded = decode(raw);
         if (!decoded.ok()) return fail(decoded.error);
         JSONObject json = decoded.value;
-        String url = httpUrl(text(json, "url"));
+        String rawUrl = text(json, "url");
+        String url = httpUrl(rawUrl) == null ? null : ChannelFeed.routeKey(rawUrl);
         if (url == null) return fail("document url is missing");
-        JSONArray array = json.optJSONArray("items");
-        JSONArray errors = json.optJSONArray("errors");
-        if ((array == null || array.length() == 0) && errors != null && errors.length() > 0) {
-            return fail(text(errors, 0));
+        String unavailable = ChannelAccess.barrier(text(json, "unavailable"));
+        if (unavailable != null) {
+            return ok(new Scan(url, new ArrayList<>(), ItemType.UNKNOWN, unavailable, null,
+                java.util.Collections.emptyList()));
         }
-        List<Item> items = new ArrayList<>();
-        Set<String> pages = new HashSet<>();
+        JSONArray array = json.optJSONArray("items");
+        if (array == null) return fail("items array is missing");
+        List<String> errors = strings(json.optJSONArray("errors"), 10, 200);
+        ChannelItems items = new ChannelItems();
         Set<String> ids = new HashSet<>();
-        Set<String> content = new HashSet<>();
-        for (int index = 0; array != null && index < Math.min(array.length(), MAX_ITEMS); index++) {
+        String current = ChannelItems.key(url);
+        for (int index = 0; index < array.length(); index++) {
             JSONObject value = array.optJSONObject(index);
             if (value == null) continue;
-            Item item = item(value, pages, ids);
-            if (item != null && sameSite(item.pageUrl, url) &&
-                !SiteAddress.normalize(item.pageUrl).equals(SiteAddress.normalize(url)) &&
-                content.add(contentKey(item))) {
-                items.add(item);
-            }
+            Item item = item(value, url, current, ids);
+            if (item != null) items.add(item);
         }
-        return ok(new Scan(url, items));
+        String cursor = trimmed(text(json, "nextCursor"), 128);
+        return ok(new Scan(url, items.ordered, ItemType.read(text(json, "documentType")),
+            null, cursor, errors, false, json.optBoolean("waiting"), json.optLong("progress")));
     }
 
-    private static boolean sameSite(String pageUrl, String documentUrl) {
+    static boolean sameSite(String pageUrl, String documentUrl) {
         String left = host(pageUrl);
         String right = host(documentUrl);
         if (left == null || right == null) return false;
@@ -185,7 +208,8 @@ final class ChannelData {
         Result<JSONObject> decoded = decode(raw);
         if (!decoded.ok()) return fail(decoded.error);
         JSONObject json = decoded.value;
-        String url = httpUrl(text(json, "url"));
+        String rawUrl = text(json, "url");
+        String url = httpUrl(rawUrl) == null ? null : ChannelFeed.routeKey(rawUrl);
         if (url == null) return fail("document url is missing");
         List<Operation> categories = operations(json.optJSONArray("categories"), Kind.CATEGORY);
         if (categories == null) return fail("a category operation is malformed");
@@ -206,10 +230,10 @@ final class ChannelData {
         return ok(new Structure(url, categories, tags, filters, searchOperation, page));
     }
 
-    private static Item item(JSONObject json, Set<String> pages, Set<String> ids) {
-        String pageUrl = httpUrl(text(json, "pageUrl"));
+    private static Item item(JSONObject json, String referer, String current, Set<String> ids) {
+        String pageUrl = ChannelItems.key(text(json, "pageUrl"));
         String title = trimmed(text(json, "title"), 500);
-        if (pageUrl == null || title == null || !pages.add(pageUrl)) return null;
+        if (pageUrl == null || title == null || current.equals(pageUrl) || !sameSite(pageUrl, referer)) return null;
         String poster = httpUrl(text(json, "posterUrl"));
         long duration = json.optLong("durationSeconds", -1);
         if (duration < 0) duration = -1;
@@ -217,8 +241,12 @@ final class ChannelData {
         String base = localId(pageUrl);
         String localId = base;
         for (int suffix = 2; !ids.add(localId); suffix++) localId = base + "-" + suffix;
-        return new Item(localId, text(json, "id"), title, pageUrl, poster, duration,
-            strings(json.optJSONArray("tags"), 30, 80), json.optBoolean("catalog", false));
+        Item item = new Item(localId, text(json, "id"), title, pageUrl, poster, duration,
+            strings(json.optJSONArray("tags"), 30, 80), ItemType.read(text(json, "itemType")), referer);
+        item.description = trimmed(text(json, "description"), 400);
+        item.fieldRanks = ChannelItems.ranks(json.optJSONObject("fieldSources"));
+        item.typeStrength = Math.max(0, Math.min(3, json.optInt("typeStrength", item.itemType == ItemType.UNKNOWN ? 0 : 1)));
+        return item;
     }
 
     private static boolean confident(JSONObject evidence, String pageUrl, String poster, long duration) {
@@ -227,7 +255,10 @@ final class ChannelData {
             return (poster != null ? 0.20 : 0.0) + 0.15 + 0.15
                 + (video ? 0.10 : 0.0) + (duration >= 0 ? 0.05 : 0.0) >= 0.55;
         }
-        if (evidence.optBoolean("actionLike", false)) return false;
+        if (evidence.optBoolean("actionLike") || evidence.optBoolean("adLike") ||
+            evidence.optBoolean("invalidUrl")) return false;
+        if (evidence.optBoolean("cardCandidate") && evidence.optBoolean("hasTitle") &&
+            evidence.optBoolean("hasLink")) return true;
         double score = (evidence.optBoolean("repeatedInGroup") ? 0.20 : 0)
             + (evidence.optBoolean("hasPoster", poster != null) ? 0.20 : 0)
             + (evidence.optBoolean("hasTitle", true) ? 0.15 : 0)
@@ -268,18 +299,20 @@ final class ChannelData {
         return result;
     }
 
-    private static Operation operation(JSONObject json, Kind expected) {
+    static Operation operation(JSONObject json, Kind expected) {
         if (json == null) return null;
         String id = trimmed(text(json, "id"), 120);
         Kind kind = enumValue(Kind.class, text(json, "kind"));
         Interaction interaction = enumValue(Interaction.class, text(json, "interaction"));
         Locator target = locator(json.optJSONObject("locator"));
-        String url = httpUrl(text(json, "url"));
+        String rawUrl = text(json, "url");
+        String url = httpUrl(rawUrl) == null ? null : ChannelFeed.routeKey(rawUrl);
         long timeout = json.optLong("timeoutMs", 10_000);
         if (id == null || kind == null || interaction == null || (target == null && url == null)
             || (expected != null && kind != expected) || timeout < 1 || timeout > 120_000) return null;
         String label = trimmed(text(json, "label"), 120);
-        String value = trimmed(text(json, "value"), 500);
+        String value = json.has("value") && !json.isNull("value")
+            ? trimmed(json.optString("value"), 500) : null;
         return new Operation(id, kind, target, url, interaction, timeout,
             label == null ? id : label, null, value);
     }
@@ -294,9 +327,9 @@ final class ChannelData {
             String id = trimmed(text(value, "id"), 256);
             String name = trimmed(text(value, "name"), 256);
             String href = httpUrl(text(value, "href"));
-            String signature = trimmed(text(value, "structuralSignature"), 256);
-            if (id != null || name != null || href != null || signature != null) {
-                candidates.add(new Candidate(id, name, href, signature));
+            String selector = trimmed(text(value, "selector"), 1024);
+            if (id != null || name != null || href != null || selector != null) {
+                candidates.add(new Candidate(id, name, href, selector));
             }
         }
         return candidates.isEmpty() ? null : new Locator(candidates);
@@ -329,11 +362,6 @@ final class ChannelData {
         if (json == null || !json.has(key) || json.isNull(key)) return null;
         String value = json.optString(key).trim();
         return value.isEmpty() ? null : value;
-    }
-
-    private static String text(JSONArray array, int index) {
-        String value = array.optString(index).trim();
-        return value.isEmpty() ? "discovery failed" : value;
     }
 
     private static String trimmed(String value, int limit) {

@@ -81,6 +81,17 @@ public class ChannelDataTest {
         check("title", parsed.value.items.get(0).title, "First");
         check("tag", parsed.value.items.get(0).tags.get(0), "tag-one");
         check("local id", parsed.value.items.get(0).localId, "a");
+        JSONObject document = new JSONObject().put("url", "https://fixture.test/")
+            .put("documentType", "CATALOG").put("items", new JSONArray());
+        check("confirmed document with no cards is still a catalogue",
+            ChannelData.parseScan(document.toString()).value.documentType, ChannelData.ItemType.CATALOG);
+        JSONObject gated = new JSONObject().put("url", "https://fixture.test/").put("unavailable", "AGE")
+            .put("items", new JSONArray().put(item("a", "Hidden video", "https://fixture.test/watch/a", strong)));
+        ChannelData.Scan blocked = ChannelData.parseScan(gated.toString()).value;
+        check("visible gate is exposed", blocked.unavailable, "Сайт требует подтверждения возраста");
+        check("blocked scan does not expose cards", blocked.items.size(), 0);
+        check("HTTP 403 explains access denial", ChannelAccess.http(403), "Сайт запретил доступ (HTTP 403)");
+        check("ordinary not found is not an access wall", ChannelAccess.http(404), null);
 
         ChannelData.Result<ChannelData.Scan> external = ChannelData.parseScan(scan(
             item("keep", "Keep", "https://fixture.test/watch/keep", strong),
@@ -96,7 +107,20 @@ public class ChannelDataTest {
             item("one", "Same video", "https://fixture.test/watch/one", strong),
             item("two", "Same video", "https://fixture.test/watch/two", strong)
         ));
-        check("same content deduplicated", duplicates.ok() && duplicates.value.items.size() == 1, true);
+        check("same title and duration keeps different URLs", duplicates.ok() && duplicates.value.items.size() == 2, true);
+
+        JSONObject first = item("same", "Lower source", "https://fixture.test/item.php?id=1", strong);
+        JSONObject rejected = new JSONObject(first.toString());
+        rejected.getJSONObject("evidence").put("adLike", true);
+        JSONObject better = new JSONObject(first.toString()).put("title", "JSON title")
+            .put("fieldSources", new JSONObject().put("title", "JSON_LD"));
+        ChannelData.Scan enriched = ChannelData.parseScan(scan(rejected, first, better)).value;
+        check("invalid candidate does not reserve canonical key", enriched.items.size(), 1);
+        check("best field enriches existing canonical key", enriched.items.get(0).title, "JSON title");
+        JSONObject pending = new JSONObject().put("url", "https://fixture.test/")
+            .put("items", new JSONArray()).put("nextCursor", "next-opaque-token");
+        check("empty portion retains continuation", ChannelData.parseScan(pending.toString()).value.nextCursor,
+            "next-opaque-token");
 
         ChannelData.Result<ChannelData.Scan> weak = ChannelData.parseScan(scan(
             item("weak", "Weak", "https://fixture.test/watch/weak", evidence(1, false, false, false))

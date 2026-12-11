@@ -1,406 +1,199 @@
 {
-const core = window.UVDiscoveryCore;
-const {LIMITS, AD_PATH, NAV_PATH, PAGE_LINK, SOCIAL_HOST, NAV_TEXT, clock, readOptions, canonical,
-    shape, videoLike, textOf, closest, displayed, walk, locator} = core;
-
-// Site structure: every operation is backed by a real visible element.
-const keyFor = (label, url) => {
-    const text = String(label || '').toLowerCase().replace(/[^a-z0-9а-яё]+/gi, '-').slice(0, 40);
-    if (text) return text;
-    try { return shape(new URL(url)).replace(/[^a-z0-9]+/gi, '-') || 'item'; } catch (e) { return 'item'; }
+const {classify, displayed, textOf, cleanLabel, locator, resolve, walk, readOptions,
+    primaryLink, permittedCardLink, accessBarrier} = window.UVDiscoveryCore;
+const nextText = /^(?:next(?:\s+page)?|следующая(?:\s+страница)?|далее|вперёд|[>»→]+)(?:\s*[>»→]+)?$/i;
+const moreText = /^(?:load more|show more|показать ещё|загрузить ещё)$/i;
+const urlFor = element => {
+    const href = element.getAttribute('href')?.trim();
+    return href && !href.startsWith('#') ? resolve(element.href) : null;
 };
-const uniqueOperations = (operations) => {
-    const seen = {};
+const labelFor = element => {
+    const label = element.labels && element.labels[0];
+    return cleanLabel(textOf(label || element, 80) || element.name || '');
+};
+const keyFor = (url, target, value) => url || JSON.stringify([target.candidates[0], value]);
+const operation = (kind, el, label, url = null, interaction = 'CLICK', value = null) => {
+    const target = locator(el, url);
+    if (!target || !label) return null;
+    return {kind, locator: target, url, interaction, label, value, timeoutMs: 10000};
+};
+const addControl = (ops, kind, el, url) => {
+    const label = labelFor(el);
+    if (el.tagName === 'SELECT') {
+        for (const option of el.options) {
+            if (option.disabled || option.parentElement.disabled) continue;
+            const name = cleanLabel(option.label) || option.value;
+            const text = `${label} · ${name}${option.selected ? '  ✓' : ''}`.slice(0, 120);
+            if (name) ops.push(operation(kind, el, text, null, 'SELECT', option.value));
+        }
+        return;
+    }
+    if (/^(back|close|назад|закрыть)$/i.test(label)) return;
+    const interaction = el.type === 'checkbox' || el.type === 'radio' ? 'TOGGLE' :
+        el.type === 'range' ? 'SELECT' : 'CLICK';
+    ops.push(operation(kind, el, label, url, interaction));
+};
+const searchRank = el => (el.type === 'search' ? 3 : 0) +
+    (el.getAttribute('role') === 'searchbox' ? 3 : 0) +
+    (el.closest('[role=search],.search-form') ? 3 : 0) + (/^(q|query|search|s)$/i.test(el.name) ? 2 : 0);
+const searchOpener = input => {
+    const modal = input.closest('dialog,[role=dialog],.search-modal');
+    if (!modal) return null;
+    const target = (modal.id || '').trim();
+    const openers = document.querySelectorAll('button[aria-controls],[role=button][aria-controls],.open-search-modal');
+    const modals = document.querySelectorAll('dialog .search-form,[role=dialog] .search-form,.search-modal .search-form');
+    for (const el of openers) {
+        if (!displayed(el) || modal.contains(el) || (el.form && el.type === 'submit')) continue;
+        if ((target && el.getAttribute('aria-controls') === target) ||
+            (modals.length === 1 && el.matches('.open-search-modal'))) return locator(el, null);
+    }
+    return null;
+};
+const dynamicSearch = () => {
+    const triggers = document.querySelectorAll('button[aria-controls],.open-search-modal');
+    for (const trigger of triggers) {
+        const name = textOf(trigger, 80);
+        if (!displayed(trigger) || trigger.form && trigger.type === 'submit' ||
+            !trigger.matches('.open-search-modal') && !/search|поиск/i.test(name)) continue;
+        const id = trigger.getAttribute('aria-controls');
+        const root = id ? `#${CSS.escape(id)}` : 'dialog[open]';
+        const selector = `${root} input[type=search],${root} input[role=searchbox],${root} .search-form input[name=q]`;
+        return {id: 'search:primary', kind: 'SEARCH', locator: {candidates: [{selector}]},
+            opener: locator(trigger, null), interaction: 'TYPE_AND_SUBMIT', url: null,
+            timeoutMs: 90000, label: name || 'Поиск'};
+    }
+    return null;
+};
+const buildSearch = inputs => {
+    let input = null;
+    let opener = null;
+    let rank = -1;
+    for (const el of inputs) {
+        const visible = displayed(el);
+        const trigger = visible ? null : searchOpener(el);
+        if (!visible && !trigger) continue;
+        const score = searchRank(el) + (visible ? 100 : 0);
+        if (score <= rank) continue;
+        rank = score;
+        input = el;
+        opener = trigger;
+    }
+    if (!input) return dynamicSearch();
+    const label = (input.placeholder || input.getAttribute('aria-label') || 'Поиск').slice(0, 80);
+    const search = operation('SEARCH', input, label, null, 'TYPE_AND_SUBMIT');
+    return search && Object.assign(search, {id: 'search:primary', timeoutMs: 90000, opener});
+};
+const pageNumber = raw => {
+    const url = new URL(raw, location.href);
+    return Number(url.searchParams.get('page') || url.searchParams.get('p') ||
+        (/\/page\/?(\d+)(?:\/|$)/i.exec(url.pathname) || [])[1]) || 0;
+};
+const paginationRank = (el, url, currentPage) => {
+    const rel = (el.getAttribute('rel') || '').toLowerCase().split(/\s+/);
+    if (rel.includes('prev') || el.getAttribute('aria-current') === 'page') return null;
+    if (url && new URL(url).origin !== location.origin) return null;
+    if (rel.includes('next')) return [0, 'CLICK'];
+    const label = textOf(el, 80);
+    if (nextText.test(label)) return [1, 'CLICK'];
+    if (moreText.test(label)) return [2, 'CLICK'];
+    if (el.matches('[data-sentinel],[data-infinite],[data-load-more]')) return [1e9, 'SCROLL'];
+    const page = url ? pageNumber(url) || (/^\d+$/.test(label) ? Number(label) : 0) : 0;
+    return page > currentPage ? [10 + page, 'CLICK'] : null;
+};
+const buildPagination = (elements, root) => {
+    const active = root.querySelector('[aria-current=page]');
+    const currentPage = Number(textOf(active, 12)) || pageNumber(location.href) || 1;
+    const documentUrl = location.href.split('#', 1)[0];
+    let result = null;
+    let rank = Infinity;
+    for (const el of elements) {
+        const url = urlFor(el);
+        const candidate = paginationRank(el, url, currentPage);
+        if (!candidate || candidate[0] >= rank) continue;
+        const label = textOf(el, 80) || (candidate[1] === 'SCROLL' ? 'Бесконечная лента' : 'Следующая страница');
+        const onPage = url?.split('#', 1)[0] === documentUrl;
+        const target = el.tagName !== 'LINK' && (onPage || el.onclick) ? null : url;
+        const next = operation('PAGINATION', el, label, target, candidate[1]);
+        if (!next) continue;
+        result = next;
+        rank = candidate[0];
+    }
+    return result && Object.assign(result, {id: 'pagination:next', timeoutMs: 90000});
+};
+const selectOperations = (operations, seen) => {
     const result = [];
-    operations.forEach((operation) => {
-        if (!operation) return;
-        let id = operation.id;
-        let suffix = 1;
-        while (seen[id]) id = operation.id + '-' + (++suffix);
-        seen[id] = true;
-        operation.id = id;
-        result.push(operation);
-    });
+    const counts = new Map();
+    for (const op of operations) {
+        if (!op) continue;
+        const key = keyFor(op.url, op.locator, op.value);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        let hash = 0;
+        for (let i = 0; i < key.length; i++) hash = (Math.imul(hash, 31) + key.charCodeAt(i)) | 0;
+        const id = `${op.kind.toLowerCase()}:${(hash >>> 0).toString(36)}`;
+        const occurrence = (counts.get(id) || 0) + 1;
+        counts.set(id, occurrence);
+        op.id = occurrence === 1 ? id : `${id}:${occurrence}`;
+        result.push(op);
+        if (result.length >= 200) break;
+    }
     return result;
 };
-const currentPath = location.pathname;
-const blockedCategoryUrl = (parsed, inNav) => parsed.origin !== location.origin ||
-    parsed.pathname === '/' || currentPath === parsed.pathname ||
-    currentPath.startsWith(parsed.pathname + '/') || (!inNav && videoLike(parsed)) ||
-    NAV_PATH.test(parsed.pathname) || AD_PATH.test(parsed.pathname) ||
-    PAGE_LINK.test(parsed.pathname + parsed.search) || SOCIAL_HOST.test(parsed.hostname);
-const repeatedCategoryShape = (parsed, shapeCounts) => {
-    const path = shape(parsed);
-    return shapeCounts[path] >= 3 ||
-        /categor|genre|tag|collection|section|channel|rubric|theme/i.test(path);
+const probeOperation = el => {
+    const result = operation('PAGINATION', el, 'Бесконечная лента', null, 'SCROLL', 'probe');
+    return result && Object.assign(result, {id: 'pagination:probe'});
 };
-const categoryUrlRejected = (url, parsed, inNav, shapeCounts, grouped) => url === canonical(location.href) ||
-    blockedCategoryUrl(parsed, inNav) || (!inNav && !grouped && !repeatedCategoryShape(parsed, shapeCounts));
-const tagLike = (parsed) => !!parsed &&
-    (/\/tags?(\/|$)/i.test(parsed.pathname) || /[?&](tag|tags)=/i.test(parsed.search));
-const profileLike = (parsed) => !!parsed &&
-    (/(^|\/)(users?|profiles?|authors?|members?|models?|people|u)(\/|$)/i.test(parsed.pathname) ||
-    /[?&](user|author|model|profile)=/i.test(parsed.search));
-const cleanLabel = (raw) => String(raw || '').trim()
-    .replace(/^(?:null|undefined|NaN)+/i, '')
-    .replace(/^#/, '')
-    .replace(/\d[\d,.]*\s*(?:videos?|роликов?|видео|clips?)\b.*$/i, '')
-    .trim();
-const isTagLink = (link) => tagLike(link.parsed) ||
-    textOf(link.el, 80).trim().charAt(0) === '#';
-const isPaginationLink = (element) =>
-    !!closest(element, '[rel~="next" i],[rel~="prev" i],[class*="pagination" i],[aria-label*="pagination" i]') ||
-    /^(?:next|prev(?:ious)?)\s*page\b/i.test(textOf(element, 80));
-const tagOperation = (element, url) => {
-    if (!displayed(element) || !url) return null;
-    const label = cleanLabel(textOf(element, 80));
-    if (!label || label.length > 80 || /^\d{1,3}$/.test(label)) return null;
-    const elementLocator = locator(element, url);
-    if (!elementLocator || elementLocator.candidates.length < 2) return null;
-    return {id: 'tag:' + keyFor(label, url), kind: 'TAG', locator: elementLocator, url,
-        interaction: 'CLICK', timeoutMs: 90000, label};
-};
-const buildTags = (links) => {
-    const tags = [];
-    const seen = {};
-    links.forEach((link) => {
-        if (tags.length >= 200 || !link.internal || !isTagLink(link) ||
-            isPaginationLink(link.el)) return;
-        if (videoLike(link.parsed) || AD_PATH.test(link.parsed.pathname) ||
-            SOCIAL_HOST.test(link.parsed.hostname) || seen[link.url]) return;
-        const operation = tagOperation(link.el, link.url);
-        if (!operation) return;
-        seen[link.url] = true;
-        tags.push(operation);
-    });
-    return tags;
-};
-const categoryOperation = (element, url, parsed, inNav, shapeCounts, grouped) => {
-    if (!displayed(element)) return null;
-    const rawLabel = textOf(element, 80);
-    const label = cleanLabel(rawLabel);
-    if (!label || NAV_TEXT.test(label) ||
-        /go to homepage|hide .*menu|show .*menu|skip to|\bmenu\b|^upload$|^premium$|earn money|about us|glossary|^conditions$|start testing now/i.test(label) ||
-        /^\d{1,3}$/.test(label)) return null;
-    if (url && categoryUrlRejected(url, parsed, inNav, shapeCounts, grouped)) return null;
-    if (!url && !inNav && element.getAttribute('data-category') === null) return null;
-    const elementLocator = locator(element, url);
-    if (!elementLocator || elementLocator.candidates.length < 2) return null;
-    return {id: 'category:' + keyFor(label, url || location.href), kind: 'CATEGORY',
-        locator: elementLocator, url, interaction: 'CLICK', timeoutMs: 90000, label};
-};
-const buildCategories = (links, buttons) => {
-    const shapeCounts = {};
-    const parentCounts = new Map();
-    const candidates = [];
-    links.forEach((link) => {
-        const inNav = !!closest(link.el, 'nav,header,[role=navigation],[role=menubar],' +
-            '[role=tablist],[aria-label*="breadcrumb" i],.breadcrumb');
-        if (!link.internal || (!inNav && videoLike(link.parsed)) || isTagLink(link) ||
-            profileLike(link.parsed) || isPaginationLink(link.el) || closest(link.el, 'article') ||
-            NAV_PATH.test(link.parsed.pathname)) return;
-        if (PAGE_LINK.test(link.parsed.pathname + link.parsed.search) ||
-            AD_PATH.test(link.parsed.pathname) || SOCIAL_HOST.test(link.parsed.hostname)) return;
-        if (!displayed(link.el) || /^\d{1,3}$/.test(textOf(link.el, 80))) return;
-        candidates.push(link);
-        const path = shape(link.parsed);
-        shapeCounts[path] = (shapeCounts[path] || 0) + 1;
-        const parent = link.el.parentElement;
-        if (parent) parentCounts.set(parent, (parentCounts.get(parent) || 0) + 1);
-    });
-    const categories = [];
-    const seen = {};
-    const consider = (element, url, parsed, inNav) => {
-        if (categories.length >= 200) return;
-        if (url && seen[url]) return;
-        const parent = element.parentElement;
-        const grouped = !!parent && (parentCounts.get(parent) || 0) >= 3;
-        const operation = categoryOperation(element, url, parsed, inNav, shapeCounts, grouped);
-        if (!operation) return;
-        if (url) seen[url] = true;
-        categories.push(operation);
-    };
-    candidates.forEach((link) => consider(link.el, link.url, link.parsed, !!closest(link.el,
-        'nav,header,[role=navigation],[role=menubar],[role=tablist],' +
-        '[aria-label*="breadcrumb" i],.breadcrumb')));
-    buttons.forEach((button) => consider(button.el, null, null, !!closest(button.el,
-        'nav,[role=tablist],[role=navigation],[role=menubar]')));
-    return categories;
-};
-const controlLabel = (element) => {
-    let label = null;
-    try { label = element.labels && element.labels[0]; } catch (e) { label = null; }
-    if (!label) label = closest(element, 'label');
-    if (label && textOf(label, 80)) return textOf(label, 80);
-    const aria = element.getAttribute('aria-label');
-    if (aria) return aria.slice(0, 80);
-    const name = element.getAttribute('name');
-    return name ? name.slice(0, 80) : textOf(element, 80);
-};
-const visibleFilterHost = (element) => {
-    const label = closest(element, 'label');
-    if (label && displayed(label)) return label;
-    const parent = element.parentElement;
-    if (parent && displayed(parent) && !displayed(element)) return parent;
-    return element;
-};
-const filterWords = /filter|filters|sort|сортир|фильтр/i;
-const filterLinkHost = (element) => !closest(element, 'form[role="search"],[role="search"]') && (!!closest(element,
-    'form,[role="group"],[aria-label*="filter" i],[aria-label*="sort" i],' +
-    '[class*="filter" i],[class*="sort" i]') ||
-    /[?&](filter|filters|sort|order|genre|year|quality|lang|language)=/i.test(element.href || ''));
-const filterTriggerOperation = () => {
-    const triggers = document.querySelectorAll('button,[role="button"],a[href="#"]');
-    for (let index = 0; index < triggers.length && index < 80; index++) {
-        const trigger = triggers[index];
-        if (!displayed(trigger)) continue;
-        const label = textOf(trigger, 80) || trigger.getAttribute('aria-label') || '';
-        if (!filterWords.test(label) || !(trigger.getAttribute('aria-expanded') !== null ||
-            trigger.getAttribute('aria-controls') || trigger.getAttribute('aria-haspopup'))) continue;
-        const elementLocator = locator(trigger, null);
-        if (!elementLocator || elementLocator.candidates.length < 2) continue;
-        return {id: 'filter:open', kind: 'FILTER', locator: elementLocator, url: null,
-            interaction: 'CLICK', timeoutMs: 10000, label};
+const scrollProbe = root => {
+    // Scrolling straight to the footer may skip an intersection sentinel above it.
+    const trigger = root.querySelector('.home-feed-videos-wrapper #scrollTrigger');
+    if (trigger && displayed(trigger)) return probeOperation(trigger);
+    const feed = root.querySelector('[role=feed],[data-results],.results,.feed');
+    if (!feed || !displayed(feed)) return null;
+    const container = feed.closest('[data-scroll-container]') || feed;
+    if (container.scrollHeight <= container.clientHeight &&
+        document.documentElement.scrollHeight <= innerHeight) return null;
+    let card = feed.lastElementChild;
+    for (let count = 0; card && count < 10; count++, card = card.previousElementSibling) {
+        const link = primaryLink(card, null);
+        const ownLink = card.matches('a[href]') ? card : link;
+        const type = ownLink && classify(ownLink, {card});
+        if (!ownLink || !permittedCardLink(ownLink, type)) continue;
+        return probeOperation(card);
     }
     return null;
 };
-const filterKind = (element, url, label) => {
-    const context = textOf(closest(element, 'form,[role="group"],[aria-label],[class*="sort" i]') || element, 160);
-    return /sort|order|сортир|порядок/i.test(label + ' ' + context + ' ' + (url ? url.search : ''))
-        ? 'SORT' : 'FILTER';
-};
-const filterLinkOperation = (element, url) => {
-    const host = closest(element, 'form,[role="group"],[aria-label*="filter" i],' +
-        '[aria-label*="sort" i],[class*="filter" i],[class*="sort" i]');
-    if (!host && !(url && /[?&](filter|filters|sort|order|genre|year|quality|lang|language)=/i.test(url.search))) return null;
-    if (!displayed(element) && !(host && displayed(host))) return null;
-    const label = cleanLabel(textOf(element, 80));
-    if (!label || /^(back|close|назад|закрыть)$/i.test(label)) return null;
-    const elementLocator = locator(element, url);
-    if (!elementLocator || elementLocator.candidates.length < 2) return null;
-    const kind = filterKind(element, url, label);
-    return {id: (kind === 'SORT' ? 'sort:' : 'filter:') + keyFor(label, url || location.href),
-        kind, locator: elementLocator, url, interaction: 'CLICK', timeoutMs: 10000, label};
-};
-const filterPriority = (operation) => operation.id === 'filter:open' ? -1
-    : /^(показать|применить|сброс|show|apply|reset)/i.test(operation.label || '') ? 0
-        : operation.kind === 'SORT' ? 1 : 2;
-const buildFilters = (controls, filterLinks) => {
-    const filters = [];
-    const opener = filterTriggerOperation();
-    if (opener) filters.push(opener);
-    const seenControls = [];
-    controls.forEach((control) => {
-        if (seenControls.indexOf(control.el) >= 0) return;
-        seenControls.push(control.el);
-        const host = visibleFilterHost(control.el);
-        if (!displayed(host)) return;
-        const label = controlLabel(control.el) || cleanLabel(textOf(host, 80));
-        if (!label || /subscribe|newsletter|cookie|agree|terms|login|password|подписк|соглас/i.test(label)) return;
-        let elementLocator = displayed(control.el) ? locator(control.el, null) : null;
-        if (!elementLocator || elementLocator.candidates.length < 2) elementLocator = locator(host, null);
-        if (!elementLocator || elementLocator.candidates.length < 2) return;
-        const sort = /sort|сортир|порядок/i.test(label + ' ' + (control.el.getAttribute('name') || '') +
-            ' ' + (control.el.id || ''));
-        if (control.type === 'select') {
-            const options = control.el.options || [];
-            for (let at = 0; at < options.length && filters.length < 200; at++) {
-                const option = options[at];
-                const optionLabel = cleanLabel(option.textContent || '') || option.value;
-                if (!optionLabel) continue;
-                filters.push({id: 'filter:' + keyFor(label + ' ' + optionLabel, location.href),
-                    kind: (sort ? 'SORT' : 'FILTER'), locator: elementLocator, url: null,
-                    interaction: 'SELECT', timeoutMs: 10000,
-                    label: label + ' · ' + optionLabel + (option.selected ? '  ✓' : ''),
-                    value: option.value ? String(option.value) : optionLabel});
-            }
-            return;
-        }
-        filters.push({id: (sort ? 'sort:' : 'filter:') + keyFor(label, location.href),
-            kind: (sort ? 'SORT' : 'FILTER'), locator: elementLocator, url: null,
-            interaction: (control.type === 'range' ? 'SELECT'
-                : control.type === 'toggle' ? 'TOGGLE' : 'CLICK'), timeoutMs: 10000, label});
-    });
-    filterLinks.forEach((element) => {
-        let url = null;
-        try { url = canonical(element.href); } catch (e) { url = null; }
-        const operation = filterLinkOperation(element, url);
-        if (operation) filters.push(operation);
-    });
-    return filters.sort((left, right) => filterPriority(left) - filterPriority(right)).slice(0, 200);
-};
-const buildSearch = (inputs) => {
-    let best = null;
-    let bestScore = -1;
-    inputs.forEach((input) => {
-        if (!displayed(input)) return;
-        let score = 0;
-        const type = (input.getAttribute('type') || '').toLowerCase();
-        if (type === 'search') score += 3;
-        if (input.getAttribute('role') === 'searchbox') score += 3;
-        if (/^(q|query|search|s)$/i.test(input.getAttribute('name') || '')) score += 2;
-        if (/search|поиск/i.test(input.getAttribute('placeholder') || '')) score += 1;
-        const form = closest(input, 'form');
-        if (form) {
-            if (form.getAttribute('role') === 'search') score += 3;
-            if (/search|поиск/i.test(form.getAttribute('action') || '')) score += 2;
-        }
-        if (score > bestScore) { bestScore = score; best = input; }
-    });
-    if (!best) return null;
-    const elementLocator = locator(best, null);
-    if (!elementLocator || elementLocator.candidates.length < 2) return null;
-    const form = closest(best, 'form');
-    const opener = form && form.querySelector('button[type=submit],input[type=submit],button:not([type])');
-    return {id: 'search:primary', kind: 'SEARCH', locator: elementLocator, url: null,
-        interaction: 'TYPE_AND_SUBMIT', timeoutMs: 90000,
-        label: (best.getAttribute('placeholder') || best.getAttribute('aria-label') || 'Поиск').slice(0, 80),
-        opener: (opener ? locator(opener, null) : null)};
-};
-const paginationOperation = (element, url, interaction, label) => {
-    const elementLocator = locator(element, url);
-    return elementLocator && elementLocator.candidates.length >= 2
-        ? {id: 'pagination:next', kind: 'PAGINATION', locator: elementLocator, url,
-            interaction, timeoutMs: 90000, label} : null;
-};
-const buildPagination = (nextLinks, pageLinks, moreLinks, sentinels) => {
-    for (let index = 0; index < nextLinks.length; index++) {
-        const next = nextLinks[index];
-        if (new URL(next.url).origin !== location.origin) continue;
-        const operation = paginationOperation(next.el, next.url, 'CLICK', 'Следующая страница');
-        if (operation) return operation;
-    }
-    const current = currentPageNumber();
-    const pages = pageLinks.filter((link) => link.number > current && link.url !== location.href &&
-        new URL(link.url).origin === location.origin).sort((left, right) => left.number - right.number);
-    if (pages.length) {
-        const page = paginationOperation(pages[0].el, pages[0].url, 'CLICK', 'Страница ' + pages[0].number);
-        if (page) return page;
-    }
-    for (let index = 0; index < moreLinks.length; index++) {
-        const more = moreLinks[index];
-        if (more.url && new URL(more.url).origin !== location.origin) continue;
-        const operation = paginationOperation(more.el, more.url, 'CLICK', textOf(more.el, 80) || 'Ещё');
-        if (operation) return operation;
-    }
-    for (let index = 0; index < sentinels.length; index++) {
-        const operation = paginationOperation(sentinels[index], null, 'SCROLL', 'Бесконечная лента');
-        if (operation) return operation;
-    }
-    return null;
-};
-const pageNumberFor = (label, parsed) => {
-    const pathPage = (/\/page(\d+)/i.exec(parsed.pathname) || [])[1];
-    const queryPage = parsed.searchParams.get('page') || parsed.searchParams.get('p');
-    const labeledPage = /^\d{1,3}$/.test(label) ? label : null;
-    const value = parseInt(queryPage || pathPage || labeledPage || '', 10);
-    return isFinite(value) ? value : 0;
-};
-const currentPageNumber = () => {
-    try {
-        const current = new URL(location.href);
-        const query = current.searchParams.get('page') || current.searchParams.get('p');
-        const path = (/\/page(\d+)/i.exec(current.pathname) || [])[1];
-        const value = parseInt(query || path || '1', 10);
-        return isFinite(value) && value > 0 ? value : 1;
-    } catch (e) { return 1; }
-};
-const recordLink = (element, collected) => {
-    const pageUrl = canonical(element.href);
-    if (!pageUrl) return;
-    const parsed = new URL(pageUrl);
-    const label = textOf(element, 120);
-    const rel = (element.getAttribute('rel') || '').toLowerCase();
-    collected.links.push({el: element, url: pageUrl, internal: parsed.origin === location.origin, parsed});
-    const chrome = !!closest(element, 'nav,header,footer,[role=navigation]');
-    if (!chrome && (/(^|\s)next(\s|$)/.test(rel) ||
-        /^(?:next(?:\s+page)?|следующая(?:\s+страница)?|далее|вперёд|[>»→]+)\s*(?:[>»→]+)?$/i.test(label))) {
-        collected.nextLinks.push({el: element, url: pageUrl});
-    }
-    const pageNumber = pageNumberFor(label, parsed);
-    if (!chrome && pageNumber > 0) collected.pageLinks.push({el: element, url: pageUrl, number: pageNumber});
-    if (!chrome && /^(load more|show more|показать ещё|загрузить ещё|ещё)$/i.test(label)) {
-        collected.moreLinks.push({el: element, url: pageUrl});
-    }
-};
-const recordInput = (element, collected) => {
-    const type = (element.getAttribute('type') || 'text').toLowerCase();
-    if (type === 'search' || element.getAttribute('role') === 'searchbox' ||
-        /^(q|query|search|s|keyword|keywords)$/i.test(element.getAttribute('name') || '') ||
-        /search|поиск/i.test(element.getAttribute('placeholder') || '')) collected.searchInputs.push(element);
-    if (type === 'checkbox' || type === 'radio' || type === 'range') {
-        collected.controls.push({el: element, type});
-    }
-};
-const recordButton = (element, collected) => {
-    const categoryButton = element.getAttribute('data-category') !== null ||
-        closest(element, 'nav,[role=tablist],[role=navigation],[role=menubar]');
-    if (categoryButton) collected.buttons.push({el: element});
-    else if (filterLinkHost(element) && displayed(element)) {
-        collected.controls.push({el: element, type: 'button'});
-    } else if ((element.getAttribute('aria-pressed') !== null || element.getAttribute('role') === 'switch') &&
-        filterLinkHost(element)) {
-        collected.controls.push({el: element, type: 'toggle'});
-    }
-    if (!closest(element, 'nav,header,footer,[role=navigation]') &&
-        /^(load more|show more|показать ещё|загрузить ещё|ещё)$/i.test(textOf(element, 80))) {
-        collected.moreLinks.push({el: element, url: null});
-    }
-};
-const recordSentinel = (element, collected) => {
-    if ((element.getAttribute('data-sentinel') !== null ||
-        element.getAttribute('data-infinite') !== null ||
-        element.getAttribute('data-load-more') !== null) && displayed(element)) {
-        collected.sentinels.push(element);
-    }
-};
-const collect = (options) => {
-    const collected = {links: [], buttons: [], searchInputs: [], controls: [], filterLinks: [],
-        nextLinks: [], pageLinks: [], moreLinks: [], sentinels: [],
-        stats: {visited: 0, truncated: true, elapsedMs: 0}};
-    // The filter drawer sits at the end of large pages and can fall outside the bounded walk.
-    const addFilterLink = (element) => {
-        if (collected.filterLinks.indexOf(element) < 0) collected.filterLinks.push(element);
-    };
-    // Pagination usually sits below a large feed, outside the bounded walk.
-    document.querySelectorAll('a[rel~="next"],a[rel="next"],[class*="pagination" i] a,' +
-        'a[href*="page="],a[href*="p="],a[aria-label*=next i]')
-        .forEach((element, index) => {
-            if (index >= 60) return;
-            const anchor = element.tagName === 'A' ? element : closest(element, 'a');
-            if (anchor) recordLink(anchor, collected);
-        });
-    try {
-        collected.stats = walk(document.body, options, (element) => {
-            if (element.tagName === 'A') {
-                recordLink(element, collected);
-                if (filterLinkHost(element)) addFilterLink(element);
-            } else if (element.tagName === 'INPUT') recordInput(element, collected);
-            else if (element.tagName === 'SELECT') collected.controls.push({el: element, type: 'select'});
-            else if (element.tagName === 'BUTTON') recordButton(element, collected);
-            else recordSentinel(element, collected);
-            return true;
-        });
-    } catch (error) { collected.stats = {visited: 0, truncated: true, elapsedMs: 0}; }
-    return collected;
-};
-const scanStructure = (raw) => {
+const scanStructure = raw => {
+    const unavailable = accessBarrier();
+    if (unavailable) return {url: location.href, unavailable, categories: [], tags: [], filters: [], errors: []};
     const options = readOptions(raw);
-    const started = clock();
-    const collected = collect(options);
-    const categories = buildCategories(collected.links, collected.buttons);
-    const tags = buildTags(collected.links);
-    const filters = buildFilters(collected.controls, collected.filterLinks);
-    const search = buildSearch(collected.searchInputs);
-    const pagination = buildPagination(collected.nextLinks, collected.pageLinks,
-        collected.moreLinks, collected.sentinels);
-    return {url: location.href, categories: uniqueOperations(categories), tags: uniqueOperations(tags),
-        search, filters: uniqueOperations(filters), pagination,
-        stats: {elementsVisited: collected.stats.visited, groups: categories.length + tags.length,
-            truncated: collected.stats.truncated, elapsedMs: Math.round(clock() - started),
-            items: categories.length + tags.length + filters.length + (search ? 1 : 0) +
-                (pagination ? 1 : 0)},
-        errors: []};
+    const collected = {CATEGORY: [], TAG: [], FILTER: [], SORT: [], SEARCH: [], PAGINATION: []};
+    const seenElements = new Set();
+    const visit = el => {
+        if (!el.matches('a,link,button,[role=button],input,textarea,select,[data-category],' +
+            '[data-sentinel],[data-infinite],[data-load-more]') || seenElements.has(el)) return;
+        seenElements.add(el);
+        const result = classify(el);
+        if (!result || !collected[result.kind] ||
+            (result.kind !== 'SEARCH' && el.tagName !== 'LINK' && !displayed(el))) return;
+        const bucket = collected[result.kind];
+        if (result.kind === 'SEARCH' || result.kind === 'PAGINATION') bucket.push(el);
+        else if (result.kind === 'FILTER' || result.kind === 'SORT') addControl(bucket, result.kind, el, urlFor(el));
+        else bucket.push(operation(result.kind, el, labelFor(el), urlFor(el)));
+    };
+    const root = raw?.root || document.body;
+    root.querySelectorAll('input,textarea,select,nav[aria-label] a[href],a[rel~=tag i],' +
+        '[data-category],[data-sentinel],[data-infinite],[data-load-more]').forEach(visit);
+    (raw?.root || document).querySelectorAll('link[rel~=next i],a[rel~=next i],[aria-label*=pagination i] a,' +
+        '[class*=pagination i] a,a[href*="?page="],a[href*="&page="],a[href*="/page"]').forEach(visit);
+    const stats = walk(root, options, visit);
+    const search = buildSearch(collected.SEARCH);
+    const pagination = buildPagination(collected.PAGINATION, root) || (raw?.probe === true ? scrollProbe(root) : null);
+    const seen = new Set(pagination?.url ? [pagination.url] : []);
+    const filters = selectOperations(collected.SORT.concat(collected.FILTER), seen);
+    const tags = selectOperations(collected.TAG, seen);
+    const categories = selectOperations(collected.CATEGORY, seen);
+    return {url: location.href, search, pagination, filters, tags, categories, errors: [],
+        stats: {elementsVisited: stats.visited, truncated: stats.truncated, elapsedMs: stats.elapsedMs}};
 };
 window.UVDiscovery.scanStructure = scanStructure;
 }

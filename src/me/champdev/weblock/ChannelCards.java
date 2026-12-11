@@ -18,40 +18,67 @@ import java.util.List;
 final class ChannelCards {
     private ChannelCards() { }
 
-    static View create(Activity activity, ChannelData.Item item, int width, String referer,
-                       Runnable onOpen) {
-        LinearLayout card = new LinearLayout(activity);
-        card.setOrientation(LinearLayout.VERTICAL);
-        card.setClipChildren(false);
-        FrameLayout art = new FrameLayout(activity);
-        art.setBackground(background(activity, 0xFF24202D, 10, false));
-        art.setClipToOutline(true);
-        art.setTag(item.pageUrl);
-        ImageView image = new ImageView(activity);
-        image.setScaleType(ImageView.ScaleType.CENTER_CROP);
-        art.addView(image, new FrameLayout.LayoutParams(-1, -1));
-        TextView letter = text(activity, item.title.isEmpty() ? "?" : item.title.substring(0, 1).toUpperCase(),
-            App.tv ? 30 : 24, 0x55FFFFFF, true);
-        letter.setGravity(Gravity.CENTER);
-        art.addView(letter, new FrameLayout.LayoutParams(-1, -1));
-        ChannelPosters.load(image, letter, item.posterUrl, width, referer);
-        card.addView(art, new LinearLayout.LayoutParams(-1, width * 9 / 16));
-        TextView title = text(activity, item.title, App.tv ? 14 : 12, Home.TEXT, false);
-        title.setSingleLine(true);
-        title.setEllipsize(TextUtils.TruncateAt.END);
-        title.setPadding(dp(activity, 3), dp(activity, 6), dp(activity, 3), 0);
-        card.addView(title);
-        if (!item.tags.isEmpty()) {
-            TextView tags = text(activity, join(item.tags, 2), App.tv ? 12 : 10, Home.MUTED, false);
+    static final class Cell extends LinearLayout {
+        private final FrameLayout art;
+        private final ImageView image;
+        private final TextView letter, title, tags;
+        private final int width;
+        private ChannelData.Item item;
+
+        Cell(Activity activity, int width, java.util.function.Consumer<ChannelData.Item> open,
+             java.util.function.Consumer<String> focus) {
+            super(activity);
+            this.width = width;
+            setOrientation(VERTICAL);
+            setClipChildren(false);
+            art = new FrameLayout(activity);
+            art.setClipToOutline(true);
+            image = new ImageView(activity);
+            image.setScaleType(ImageView.ScaleType.CENTER_CROP);
+            art.addView(image, new FrameLayout.LayoutParams(-1, -1));
+            letter = text(activity, "", App.tv ? 30 : 24, 0x55FFFFFF, true);
+            letter.setGravity(Gravity.CENTER);
+            art.addView(letter, new FrameLayout.LayoutParams(-1, -1));
+            addView(art, new LinearLayout.LayoutParams(-1, width * 9 / 16));
+            title = text(activity, "", App.tv ? 14 : 12, Home.TEXT, false);
+            title.setSingleLine(true);
+            title.setEllipsize(TextUtils.TruncateAt.END);
+            title.setPadding(dp(activity, 3), dp(activity, 6), dp(activity, 3), 0);
+            addView(title);
+            tags = text(activity, "", App.tv ? 12 : 10, Home.MUTED, false);
             tags.setSingleLine(true);
             tags.setEllipsize(TextUtils.TruncateAt.END);
             tags.setPadding(dp(activity, 3), dp(activity, 2), dp(activity, 3), 0);
-            card.addView(tags);
+            addView(tags);
+            focusable(activity, art);
+            art.setOnClickListener(v -> { if (item != null) open.accept(item); });
+            art.setOnFocusChangeListener((v, on) -> { if (on && item != null) focus.accept(item.pageUrl); });
         }
-        focusable(activity, art);
-        art.setContentDescription(item.title);
-        art.setOnClickListener(v -> onOpen.run());
-        return card;
+
+        void bind(ChannelData.Item value) {
+            item = value;
+            setVisibility(value == null ? INVISIBLE : VISIBLE);
+            art.setFocusable(value != null);
+            art.setClickable(value != null);
+            art.setTag(value == null ? null : value.pageUrl);
+            art.setContentDescription(value == null ? null : value.title);
+            String name = value == null ? "" : value.title;
+            title.setText(name);
+            letter.setText(name.isEmpty() ? "" : name.substring(0, name.offsetByCodePoints(0, 1))
+                .toUpperCase(java.util.Locale.ROOT));
+            tags.setText(value == null ? "" : join(value.tags, 2));
+            tags.setVisibility(value == null || value.tags.isEmpty() ? GONE : VISIBLE);
+            ChannelPosters.load(image, letter, value == null ? null : value.posterUrl, width,
+                value == null ? null : value.referer);
+        }
+
+        void focusSection(java.util.function.BooleanSupplier move) {
+            art.setOnKeyListener((v, key, event) ->
+                key == android.view.KeyEvent.KEYCODE_DPAD_LEFT &&
+                event.getAction() == android.view.KeyEvent.ACTION_DOWN && move.getAsBoolean());
+        }
+
+        String key() { return item == null ? null : item.pageUrl; }
     }
 
     static View sectionLabel(Activity activity, String value) {

@@ -14,7 +14,7 @@ import java.util.List;
 
 /** Last parsed catalog for a URL: shown immediately, refreshed by the live page in the background. */
 final class ChannelCache {
-    private static final int VERSION = 6;
+    private static final int VERSION = 7;
     private static final int MAX_ENTRIES = 40;
 
     static final class Entry {
@@ -44,17 +44,7 @@ final class ChannelCache {
             JSONArray array = json.optJSONArray("items");
             for (int index = 0; array != null && index < array.length(); index++) {
                 JSONObject item = array.optJSONObject(index);
-                if (item == null) continue;
-                items.add(new ChannelData.Item(
-                    item.optString("localId", "item-" + index),
-                    item.optString("id", null),
-                    item.optString("title", ""),
-                    item.optString("pageUrl", ""),
-                    item.optString("posterUrl", null),
-                    item.optLong("durationSeconds", -1),
-                    strings(item.optJSONArray("tags")),
-                    item.optBoolean("catalog", false)
-                ));
+                if (item != null) items.add(ChannelItemJson.read(item, item.optString("referer", documentUrl)));
             }
             if (items.isEmpty()) return null;
             ChannelData.Structure structure = null;
@@ -64,7 +54,8 @@ final class ChannelCache {
                     ChannelData.parseStructure(JSONObject.quote(shape.toString()));
                 if (parsed.ok()) structure = parsed.value;
             }
-            return new Entry(new ChannelData.Scan(documentUrl, items), structure);
+            return new Entry(new ChannelData.Scan(documentUrl, items, ChannelData.ItemType.UNKNOWN,
+                null, null, java.util.Collections.emptyList(), true), structure);
         } catch (Exception ignored) {
             return null;
         }
@@ -79,18 +70,7 @@ final class ChannelCache {
                 json.put("url", scan.documentUrl);
                 JSONArray array = new JSONArray();
                 for (ChannelData.Item item : scan.items) {
-                    JSONObject value = new JSONObject();
-                    value.put("localId", item.localId);
-                    value.put("id", item.id == null ? JSONObject.NULL : item.id);
-                    value.put("title", item.title);
-                    value.put("pageUrl", item.pageUrl);
-                    value.put("posterUrl", item.posterUrl == null ? JSONObject.NULL : item.posterUrl);
-                    value.put("durationSeconds", item.durationSeconds);
-                    value.put("catalog", item.catalog);
-                    JSONArray tags = new JSONArray();
-                    for (String tag : item.tags) tags.put(tag);
-                    value.put("tags", tags);
-                    array.put(value);
+                    array.put(ChannelItemJson.write(item).put("referer", item.referer));
                 }
                 json.put("items", array);
                 if (structure != null) json.put("structure", structureJson(structure));
@@ -105,51 +85,6 @@ final class ChannelCache {
                 trim(parent);
             } catch (Exception ignored) { }
         });
-    }
-
-    static String signature(ChannelData.Structure structure) {
-        if (structure == null) return null;
-        List<String> parts = new ArrayList<>();
-        addKeys(parts, "C", structure.categories);
-        addKeys(parts, "T", structure.tags);
-        addKeys(parts, "F", structure.filters);
-        if (structure.search != null) parts.add("S|" + operationKey(structure.search));
-        if (structure.pagination != null) parts.add("P|" + operationKey(structure.pagination));
-        java.util.Collections.sort(parts);
-        return String.join("\n", parts);
-    }
-
-    private static void addKeys(List<String> parts, String prefix,
-                                List<ChannelData.Operation> values) {
-        for (ChannelData.Operation value : values) parts.add(prefix + "|" + operationKey(value));
-    }
-
-    private static String operationKey(ChannelData.Operation value) {
-        return value.kind.name() + "|" + value.interaction.name() + "|" +
-            target(value.url) + "|" + target(value.value) + "|" + locatorKey(value.locator) + "|" + locatorKey(value.opener);
-    }
-
-    private static String locatorKey(ChannelData.Locator locator) {
-        if (locator == null) return "";
-        List<String> keys = new ArrayList<>();
-        for (ChannelData.Candidate candidate : locator.candidates) {
-            keys.add((candidate.id == null ? "" : candidate.id) + "|" +
-                target(candidate.href) + "|" +
-                (candidate.structuralSignature == null ? "" : candidate.structuralSignature) + "|" +
-                volatileLabel(candidate.name));
-        }
-        java.util.Collections.sort(keys);
-        return String.join(",", keys);
-    }
-
-    private static String target(String value) {
-        return value == null ? "" : value.replaceAll("\\d+", "#").replaceAll("/+$", "");
-    }
-
-    private static String volatileLabel(String value) {
-        if (value == null) return "";
-        return value.replaceAll("\\([^)]*\\)", "").replaceAll("\\d+", "#")
-            .replaceAll("\\s+", " ").trim().toLowerCase(java.util.Locale.ROOT);
     }
 
     private static JSONObject structureJson(ChannelData.Structure structure) throws Exception {
@@ -193,21 +128,10 @@ final class ChannelCache {
             if (candidate.id != null) value.put("id", candidate.id);
             if (candidate.name != null) value.put("name", candidate.name);
             if (candidate.href != null) value.put("href", candidate.href);
-            if (candidate.structuralSignature != null) {
-                value.put("structuralSignature", candidate.structuralSignature);
-            }
+            if (candidate.selector != null) value.put("selector", candidate.selector);
             array.put(value);
         }
         return new JSONObject().put("candidates", array);
-    }
-
-    private static List<String> strings(JSONArray array) {
-        List<String> result = new ArrayList<>();
-        for (int index = 0; array != null && index < array.length(); index++) {
-            String value = array.optString(index, "").trim();
-            if (!value.isEmpty()) result.add(value);
-        }
-        return result;
     }
 
     private static File file(String url) {

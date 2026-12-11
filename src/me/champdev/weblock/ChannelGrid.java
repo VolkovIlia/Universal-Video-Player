@@ -1,171 +1,110 @@
 package me.champdev.weblock;
 
 import android.app.Activity;
+import android.database.sqlite.SQLiteException;
 import android.view.View;
-import android.widget.HorizontalScrollView;
+import android.view.ViewGroup;
+import android.widget.BaseAdapter;
 import android.widget.LinearLayout;
 
-import java.util.ArrayList;
-import java.util.HashSet;
+import java.util.Collections;
 import java.util.List;
-import java.util.Set;
 
-/** Poster grid with catalogues above videos; appends pages in place, so existing cards and images are not recreated. */
-final class ChannelGrid {
+/** Recycled poster rows for the selected type. */
+final class ChannelGrid extends BaseAdapter {
     interface Actions {
         void open(ChannelData.Item item);
         void focused(String key);
-        void prefetch();
-        void loadMore();
+        void diskError();
+        boolean focusSection();
     }
 
     private final Activity activity;
     private final Actions actions;
-    private final LinearLayout box;
-    private final LinearLayout videoBox;
-    private final int columns, gap, cell, catalogCell;
-    private final Set<String> knownCatalogs = new HashSet<>(), knownVideos = new HashSet<>();
-    private LinearLayout catalogBox, catalogRow, row;
-    private View videoLabel, pager, first;
+    private final int columns, gap, cell;
+    private Window window;
+    private ChannelData.ItemType type;
+    private ChannelResultStore store;
+    private ChannelResultStore.Session session;
 
-    ChannelGrid(Activity activity, Actions actions) {
+    private static final class Window {
+        final int first;
+        final List<ChannelData.Item> items;
+        Window(int first, List<ChannelData.Item> items) { this.first = first; this.items = items; }
+    }
+
+    final class Row extends LinearLayout {
+        final ChannelCards.Cell[] cells = new ChannelCards.Cell[columns];
+
+        Row() {
+            super(activity);
+            setClipChildren(false);
+            setPadding(0, 0, 0, gap);
+            for (int i = 0; i < columns; i++) {
+                cells[i] = new ChannelCards.Cell(activity, cell, actions::open, actions::focused);
+                if (i == 0) cells[i].focusSection(actions::focusSection);
+                LayoutParams params = new LayoutParams(cell, -2);
+                if (i < columns - 1) params.rightMargin = gap;
+                addView(cells[i], params);
+            }
+        }
+
+        String key() { return cells[0].key(); }
+    }
+
+    ChannelGrid(Activity activity, Actions actions, int padding) {
         this.activity = activity;
         this.actions = actions;
-        box = new LinearLayout(activity);
-        box.setOrientation(LinearLayout.VERTICAL);
-        box.setPadding(0, dp(10), 0, 0);
-        videoBox = new LinearLayout(activity);
-        videoBox.setOrientation(LinearLayout.VERTICAL);
-        box.addView(videoBox, new LinearLayout.LayoutParams(-1, -2));
-        int target = App.tv ? 4 : 2;
         gap = dp(12);
-        int width = activity.getResources().getDisplayMetrics().widthPixels - 2 * dp(App.tv ? 48 : 14);
-        int cols = target;
-        int size = Math.max(dp(140), (width - gap * (cols - 1)) / cols);
-        while (cols > 1 && size * cols + gap * (cols - 1) > width) {
-            cols--;
-            size = (width - gap * (cols - 1)) / cols;
+        int width = activity.getResources().getDisplayMetrics().widthPixels - padding * 2;
+        int target = App.tv ? 4 : 2;
+        while (target > 1 && (width - gap * (target - 1)) / target < dp(140)) target--;
+        columns = target;
+        cell = (width - gap * (columns - 1)) / columns;
+    }
+
+    void attach(ChannelResultStore store, ChannelResultStore.Session session, ChannelData.ItemType type) {
+        this.store = store;
+        this.session = session;
+        this.type = type;
+        window = null;
+        notifyDataSetChanged();
+    }
+
+    int row(String key) {
+        if (key == null || session == null) return -1;
+        ChannelResultStore.Position position = store.position(session, key);
+        return position == null || position.type != type ? -1 : position.offset / columns;
+    }
+
+    @Override public int getCount() {
+        return session == null ? 0 : (session.count(type) + columns - 1) / columns;
+    }
+
+    @Override public Object getItem(int position) { return position; }
+    @Override public long getItemId(int position) { return position; }
+
+    @Override public View getView(int position, View recycled, ViewGroup parent) {
+        Row view = recycled == null ? new Row() : (Row) recycled;
+        int first = position * columns;
+        Window window = window(first);
+        for (int i = 0; i < columns; i++) {
+            int slot = first + i - window.first;
+            view.cells[i].bind(slot < window.items.size() ? window.items.get(slot) : null);
         }
-        columns = cols;
-        cell = size;
-        catalogCell = Math.max(dp(140), Math.min(cell, dp(230)));
+        return view;
     }
 
-    View view() { return box; }
-
-    View firstFocusable() { return first; }
-
-    void reset(ChannelData.Scan scan, State state) {
-        box.removeAllViews();
-        videoBox.removeAllViews();
-        box.addView(videoBox, new LinearLayout.LayoutParams(-1, -2));
-        catalogBox = catalogRow = row = null;
-        videoLabel = pager = first = null;
-        knownCatalogs.clear();
-        knownVideos.clear();
-        append(scan, state);
+    private Window window(int first) {
+        int needed = Math.min(session.count(type), first + columns);
+        if (window != null && first >= window.first && needed <= window.first + window.items.size()) return window;
+        int start = Math.max(0, first - columns * 2);
+        List<ChannelData.Item> items;
+        try { items = store.window(session, type, start, columns * 10); }
+        catch (SQLiteException error) { actions.diskError(); items = Collections.emptyList(); }
+        window = new Window(start, items);
+        return window;
     }
 
-    void append(ChannelData.Scan scan, State state) {
-        if (pager != null) { box.removeView(pager); pager = null; }
-        for (ChannelData.Item item : scan.items) {
-            if (!item.catalog || !knownCatalogs.add(item.pageUrl)) continue;
-            addCatalog(item, scan.documentUrl);
-        }
-        List<ChannelData.Item> fresh = new ArrayList<>();
-        Set<String> batch = new HashSet<>();
-        for (ChannelData.Item item : scan.items) {
-            if (!item.catalog && !knownVideos.contains(item.pageUrl) && batch.add(item.pageUrl)) fresh.add(item);
-        }
-        int total = knownVideos.size() + fresh.size();
-        int index = knownVideos.size();
-        for (ChannelData.Item item : fresh) {
-            addVideo(item, scan.documentUrl, total, index++);
-            knownVideos.add(item.pageUrl);
-        }
-        pager = ChannelPager.footer(activity, state.loading, state.failed, state.error,
-            state.ended, state.hasMore, total, actions::loadMore);
-        box.addView(pager);
-    }
-
-    private void ensureCatalogSection() {
-        if (catalogBox != null) return;
-        catalogBox = new LinearLayout(activity);
-        catalogBox.setOrientation(LinearLayout.VERTICAL);
-        catalogBox.addView(ChannelCards.sectionLabel(activity, "Каталоги"));
-        HorizontalScrollView rowScroll = new HorizontalScrollView(activity);
-        rowScroll.setHorizontalScrollBarEnabled(false);
-        rowScroll.setClipChildren(false);
-        catalogRow = new LinearLayout(activity);
-        catalogRow.setClipChildren(false);
-        catalogRow.setPadding(0, 0, 0, dp(6));
-        rowScroll.addView(catalogRow);
-        catalogBox.addView(rowScroll, new LinearLayout.LayoutParams(-1, -2));
-        box.addView(catalogBox, 0);
-    }
-
-    private void addCatalog(ChannelData.Item item, String documentUrl) {
-        ensureCatalogSection();
-        View card = ChannelCards.create(activity, item, catalogCell, documentUrl, () -> actions.open(item));
-        focus(card, item, false);
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(catalogCell, -2);
-        lp.rightMargin = gap;
-        catalogRow.addView(card, lp);
-    }
-
-    private void addVideo(ChannelData.Item item, String documentUrl, int total, int index) {
-        if (catalogBox != null && videoLabel == null) {
-            videoLabel = ChannelCards.sectionLabel(activity, "Видео");
-            box.addView(videoLabel, box.indexOfChild(videoBox));
-        }
-        if (row == null || index % columns == 0) {
-            row = new LinearLayout(activity);
-            row.setClipChildren(false);
-            LinearLayout.LayoutParams rp = new LinearLayout.LayoutParams(-1, -2);
-            rp.bottomMargin = gap;
-            videoBox.addView(row, rp);
-        }
-        View card = ChannelCards.create(activity, item, cell, documentUrl, () -> actions.open(item));
-        focus(card, item, index >= total - columns * 2);
-        LinearLayout.LayoutParams cp = new LinearLayout.LayoutParams(cell, -2);
-        if (index % columns != columns - 1) cp.rightMargin = gap;
-        row.addView(card, cp);
-    }
-
-    private void focus(View card, ChannelData.Item item, boolean nearEnd) {
-        View target = ChannelFocus.findFocusable(card);
-        if (target == null) return;
-        target.setOnFocusChangeListener((v, on) -> {
-            if (!on) return;
-            actions.focused(item.pageUrl);
-            if (nearEnd) actions.prefetch();
-        });
-        if (first == null) first = target;
-    }
-
-    void pager(State state, int count) {
-        if (pager == null) return;
-        int index = box.indexOfChild(pager);
-        box.removeView(pager);
-        pager = ChannelPager.footer(activity, state.loading, state.failed, state.error,
-            state.ended, state.hasMore, count, actions::loadMore);
-        box.addView(pager, Math.max(0, index));
-    }
-
-    private int dp(int value) {
-        return Math.round(value * activity.getResources().getDisplayMetrics().density);
-    }
-
-    static final class State {
-        final boolean loading, failed, ended, hasMore;
-        final String error;
-
-        State(boolean loading, boolean failed, String error, boolean ended, boolean hasMore) {
-            this.loading = loading;
-            this.failed = failed;
-            this.error = error;
-            this.ended = ended;
-            this.hasMore = hasMore;
-        }
-    }
+    private int dp(int value) { return Math.round(value * activity.getResources().getDisplayMetrics().density); }
 }

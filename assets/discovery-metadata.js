@@ -38,141 +38,47 @@ const microdataEvidence = (scope, url, poster, duration, pageElement, groupSize)
     videoLikeUrl: videoLike(url), hasMediaMetadata: true, hasDuration: duration !== null,
     adLike: adLike(url, scope, pageElement || scope), navigationLike: navigationLike(url, scope),
     duplicate: false, invalidUrl: false, groupSize});
-const microdataItems = () => {
-    const scopes = document.querySelectorAll('[itemscope][itemtype*="VideoObject"]');
-    const fallback = scopes.length === 1 ? location.href : null;
-    const items = [];
-    for (let index = 0; index < scopes.length && index < 100 && items.length < LIMITS.maxItems; index++) {
-        const scope = scopes[index];
-        if (!displayed(scope)) continue;
-        const pageElement = scope.querySelector('[itemprop=url]');
-        const pageUrl = canonical(attributeValue(pageElement, 'href', 'content')) ||
-            (fallback ? canonical(fallback) : null);
-        const title = microdataTitle(scope);
-        if (!pageUrl || !title) continue;
-        const poster = microdataPoster(scope);
-        const duration = microdataDuration(scope);
-        const descriptionElement = scope.querySelector('[itemprop=description]');
-        const description = descriptionElement ? textOf(descriptionElement, 400) : null;
-        const sources = {title: 'MICRODATA'};
-        if (poster) sources.posterUrl = 'MICRODATA';
-        if (duration) sources.durationSeconds = 'MICRODATA';
-        if (description) sources.description = 'MICRODATA';
-        const url = new URL(pageUrl);
-        items.push(makeItem({pageUrl, title, posterUrl: poster,
-            description: (description && description.length >= 10 ? description : null),
-            durationSeconds: duration, kind: kindFor([], title), fieldSources: sources,
-            tags: microdataTags(scope),
-            locator: (pageElement && pageElement.tagName === 'A' ? locator(pageElement, pageUrl) : null),
-            evidence: microdataEvidence(scope, url, poster, duration, pageElement, scopes.length)}));
+function* microdataItems(root) {
+    for (const scope of root.querySelectorAll('[itemscope][itemtype*="VideoObject"]')) {
+        yield microdataItem(scope);
     }
-    return items;
+}
+const microdataItem = scope => {
+    if (!displayed(scope)) return null;
+    const element = scope.querySelector('[itemprop=url]') || core.primaryLink(scope, null);
+    const pageUrl = canonical(attributeValue(element, 'href', 'content'));
+    const title = microdataTitle(scope);
+    if (!pageUrl || !title) return null;
+    const poster = microdataPoster(scope);
+    const duration = microdataDuration(scope);
+    const detail = scope.querySelector('[itemprop=description]');
+    const description = detail ? textOf(detail, 400) : null;
+    const sources = {title: 'MICRODATA'};
+    if (poster) sources.posterUrl = 'MICRODATA';
+    if (duration) sources.durationSeconds = 'MICRODATA';
+    if (description) sources.description = 'MICRODATA';
+    return makeItem({pageUrl, title, posterUrl: poster, description, durationSeconds: duration,
+        kind: kindFor([], title), fieldSources: sources, tags: microdataTags(scope),
+        itemType: 'VIDEO', typeStrength: 3,
+        locator: element?.tagName === 'A' ? locator(element, pageUrl) : null,
+        evidence: microdataEvidence(scope, new URL(pageUrl), poster, duration, element, 1)});
 };
 
-// JSON-LD: VideoObject, ItemList, CollectionPage, @graph and arrays.
-const flattenJsonLd = (value, out, depth) => {
-    if (!value || out.length >= 200 || depth > 6) return;
-    if (Array.isArray(value)) {
-        value.forEach((entry) => flattenJsonLd(entry, out, depth + 1));
-        return;
-    }
-    if (typeof value !== 'object') return;
-    out.push(value);
-    if (value['@graph']) flattenJsonLd(value['@graph'], out, depth + 1);
-};
-const typeList = (node) => {
-    const type = node && node['@type'];
-    if (typeof type === 'string') return [type];
-    return Array.isArray(type) ? type.filter((entry) => typeof entry === 'string') : [];
-};
-const jsonLdNodes = () => {
-    const scripts = document.querySelectorAll('script[type="application/ld+json"]');
-    const nodes = [];
-    let chars = 0;
-    for (let index = 0; index < scripts.length && index < LIMITS.maxJsonLdScripts; index++) {
-        const raw = scripts[index].textContent || '';
-        chars += raw.length;
-        if (chars > LIMITS.maxJsonLdChars) break;
-        try { flattenJsonLd(JSON.parse(raw), nodes, 0); } catch (error) { /* not JSON-LD */ }
-    }
-    return nodes;
-};
-const jsonLdPageUrl = (node, fallback) => {
-    let pageValue = node.url || node['@id'] || node.mainEntityOfPage;
-    if (pageValue && typeof pageValue === 'object') pageValue = pageValue['@id'] || pageValue.url;
-    return canonical(pageValue) || (fallback ? canonical(fallback) : null);
-};
-const jsonLdTitle = (node) => {
-    const raw = node.name || node.headline;
-    const title = typeof raw === 'string' ? visibleTitle(raw) : '';
-    return title ? title.slice(0, LIMITS.maxText) : '';
-};
-const jsonLdCategories = (node) => {
-    const genre = node.genre;
-    if (typeof genre === 'string') return [genre];
-    return Array.isArray(genre) ? genre.filter((entry) => typeof entry === 'string') : [];
-};
-const jsonLdTags = (node) => {
-    const keywords = node.keywords;
-    const values = typeof keywords === 'string' ? keywords.split(',')
-        : Array.isArray(keywords) ? keywords.filter((entry) => typeof entry === 'string') : [];
-    return values.map((value) => value.trim()).filter((value) => value.length > 0).slice(0, 30);
-};
-const jsonLdEvidence = (node, pageUrl, poster, duration) => ({
-    repeatedInGroup: false, hasPoster: !!poster, hasTitle: true, hasLink: true,
-    videoLikeUrl: videoLike(new URL(pageUrl)) || !!(node.contentUrl || node.embedUrl),
-    hasMediaMetadata: true, hasDuration: duration !== null, adLike: false, navigationLike: false,
-    duplicate: false, invalidUrl: false, groupSize: 1});
-const jsonLdVideo = (node, fallback) => {
-    if (!node || typeof node !== 'object') return null;
-    const pageUrl = jsonLdPageUrl(node, fallback);
-    const title = jsonLdTitle(node);
+const jsonVideoItem = record => {
+    const pageUrl = canonical(record.url);
+    const title = visibleTitle(record.title);
     if (!pageUrl || !title) return null;
-    const poster = imageUrl(node.thumbnailUrl || node.image);
-    const duration = secondsIso(node.duration);
-    const description = typeof node.description === 'string' ? node.description.slice(0, 400) : null;
+    const poster = imageUrl(record.poster);
+    const duration = secondsIso(record.duration);
     const sources = {title: 'JSON_LD'};
     if (poster) sources.posterUrl = 'JSON_LD';
     if (duration) sources.durationSeconds = 'JSON_LD';
-    if (description) sources.description = 'JSON_LD';
-    return makeItem({pageUrl, title, posterUrl: poster, description, durationSeconds: duration,
-        categories: jsonLdCategories(node), tags: jsonLdTags(node),
-        kind: kindFor(typeList(node), title + ' ' + (description || '')), fieldSources: sources,
-        evidence: jsonLdEvidence(node, pageUrl, poster, duration)});
-};
-const jsonLdItems = () => {
-    const nodes = jsonLdNodes();
-    const lists = [];
-    nodes.forEach((node) => {
-        const types = typeList(node);
-        if (types.indexOf('ItemList') >= 0 && Array.isArray(node.itemListElement)) lists.push(node.itemListElement);
-        if (types.indexOf('CollectionPage') >= 0) {
-            const parts = node.hasPart || node.mainEntity;
-            if (Array.isArray(parts)) lists.push(parts);
-            else if (parts && typeof parts === 'object') lists.push([parts]);
-        }
-    });
-    const items = [];
-    lists.forEach((entries) => {
-        entries.forEach((entry) => {
-            if (!entry || typeof entry !== 'object' || items.length >= LIMITS.maxItems) return;
-            let target = typeList(entry).indexOf('ListItem') >= 0 && entry.item ? entry.item : entry;
-            if (target.item && typeof target.item === 'object') target = target.item;
-            const mapped = jsonLdVideo(target, null);
-            if (!mapped) return;
-            mapped.evidence.groupSize = entries.length;
-            mapped.evidence.repeatedInGroup = entries.length >= 2;
-            items.push(mapped);
-        });
-    });
-    if (items.length || !videoLike(new URL(location.href))) return items;
-    nodes.some((node) => {
-        if (typeList(node).indexOf('VideoObject') < 0) return false;
-        const pageItem = jsonLdVideo(node, location.href);
-        if (pageItem) items.push(pageItem);
-        return items.length > 0;
-    });
-    return items;
+    if (record.description) sources.description = 'JSON_LD';
+    return makeItem({pageUrl, title, posterUrl: poster, description: record.description,
+        durationSeconds: duration, categories: record.genres, tags: record.tags,
+        itemType: 'VIDEO', typeStrength: 3, kind: kindFor([record.type], title), fieldSources: sources,
+        evidence: {hasTitle: true, hasLink: true, hasPoster: !!poster, hasMediaMetadata: true,
+            hasDuration: duration !== null, videoLikeUrl: videoLike(new URL(pageUrl)), groupSize: 1}});
 };
 
 // Open Graph is only used when the document itself is a video page.
@@ -203,7 +109,7 @@ const pageFallbackItem = () => {
     if (description) sources.description = 'OPEN_GRAPH';
     return makeItem({pageUrl, title: title.slice(0, LIMITS.maxText), posterUrl: poster, description,
         durationSeconds: duration, kind: kindFor([], title), fieldSources: sources,
-        evidence: ogEvidence(pageUrl, poster, duration, videoUrl)});
+        itemType: 'VIDEO', typeStrength: 3, evidence: ogEvidence(pageUrl, poster, duration, videoUrl)});
 };
 // Posters: a declared video image first, then the visually best picture in the card (a logo never beats a poster).
 const BACKGROUND_URL = new RegExp("url\\((['\"]?)([^'\")]+)\\1\\)", "i");
@@ -226,6 +132,9 @@ const posterFor = (card) => {
     const images = card.querySelectorAll('img');
     for (let index = 0; index < images.length && index < 8; index++) {
         const image = images[index];
+        if (image.closest('.avatar,[itemprop=author],.author,.model-name,[href*="/pornstar/"],[href*="/model/"]') &&
+            !card.matches('[href*="/model/"],[href*="/pornstar/"]') &&
+            !card.querySelector('h1 a[href*="/model/"],h2 a[href*="/model/"],h3 a[href*="/model/"]')) continue;
         const width = +image.naturalWidth || +image.getAttribute('width') || 0;
         const height = +image.naturalHeight || +image.getAttribute('height') || 0;
         const words = String(image.className || '') + ' ' + String(image.id || '') + ' ' + String(image.alt || '');
@@ -234,20 +143,11 @@ const posterFor = (card) => {
         if (/logo|icon|avatar|sprite|placeholder|badge|emoji/i.test(words)) score /= 8;
         if (width && height && (width < 64 || height < 64)) score /= 8;
         const values = [image.getAttribute('data-srcset'), image.getAttribute('srcset'),
-            image.currentSrc, image.getAttribute('data-src'), image.getAttribute('data-original'),
+            image.getAttribute('data-mediumthumb'), image.getAttribute('data-src'), image.getAttribute('data-original'),
             image.getAttribute('data-lazy-src'), image.getAttribute('data-echo'), image.getAttribute('data-image'),
-            image.getAttribute('data-img'), image.getAttribute('data-thumb'), image.getAttribute('src')];
-        for (let value = 0; value < values.length; value++) {
-            if (value < 6) continue; // handled below together with its image weight
-            add(values[value], score, value >= 6 ? 'MEDIA' : 'STRUCTURAL');
-        }
-        // A lazy source wins within one image, while the image's own size decides between pictures.
-        add(values[0], score + 30, 'STRUCTURAL');
-        add(values[1], score + 29, 'STRUCTURAL');
-        add(values[2], score + 28, 'MEDIA');
-        add(values[3], score + 27, 'MEDIA');
-        add(values[4], score + 26, 'MEDIA');
-        add(values[5], score + 25, 'MEDIA');
+            image.getAttribute('data-img'), image.getAttribute('data-thumb'), image.currentSrc, image.getAttribute('src')];
+        // Prefer declared lazy sources to display placeholders from the same image.
+        values.forEach((value, index) => add(value, score + (values.length - index) * 3, 'STRUCTURAL'));
     }
     card.querySelectorAll('[data-poster],[data-bg],[data-background],[data-background-image],[data-thumb]').forEach((node, index) => {
         if (index >= 8) return;
@@ -265,5 +165,5 @@ const posterFor = (card) => {
     return {url: candidates[0].url, source: candidates[0].source};
 };
 
-Object.assign(core, {microdataItems, jsonLdItems, pageFallbackItem, posterFor});
+Object.assign(core, {microdataItems, jsonVideoItem, pageFallbackItem, posterFor});
 }

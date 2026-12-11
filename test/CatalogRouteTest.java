@@ -1,6 +1,6 @@
 package me.champdev.weblock;
 
-/** Learned catalogue routes are stable across ids and page addresses. */
+/** A confirmed type applies only to the same URL, including its identity query. */
 public class CatalogRouteTest {
     static int fails;
 
@@ -12,11 +12,13 @@ public class CatalogRouteTest {
     }
 
     public static void main(String[] args) {
-        check("model route", ChannelCatalogTypes.route("https://site.test/model/one"),
-            "https://site.test|model|one");
-        check("numeric id folded", ChannelCatalogTypes.route("https://site.test/genres/42/titles"),
-            "https://site.test|genres|*");
-        check("root has no route", ChannelCatalogTypes.route("https://site.test/"), null);
+        check("normalized exact URL", ChannelCatalogTypes.route("https://SITE.test/item.php?id=42#top"),
+            "https://site.test/item.php?id=42");
+        check("other query is independent", ChannelCatalogTypes.route("https://site.test/item.php?id=43"),
+            "https://site.test/item.php?id=43");
+        check("full numeric path is kept", ChannelCatalogTypes.route("https://site.test/genres/42/titles"),
+            "https://site.test/genres/42/titles");
+        check("non-web URL rejected", ChannelCatalogTypes.route("file:///site/test"), null);
         System.out.println(fails == 0 ? "all catalog route expectations pass" : fails + " FAILED");
         System.exit(fails == 0 ? 0 : 1);
     }

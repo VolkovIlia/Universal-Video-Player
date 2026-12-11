@@ -14,20 +14,46 @@ import java.util.List;
 /** Builds the fixed browser scripts; site text only enters through JSON-quoted locator values. */
 final class ChannelScripts {
     private static final int MAX_ASSET_BYTES = 2 * 1024 * 1024;
-    private final String scan, structure;
+    private static final String VISIBLE = "function visible(e){return e&&!e.disabled&&" +
+        "!e.closest('[hidden],[aria-hidden=true]')&&e.getClientRects().length&&" +
+        "getComputedStyle(e).visibility!=='hidden';}";
+    private final String scan, structure, access, interaction, documentType, detail;
 
     ChannelScripts(AssetManager assets) throws IOException {
-        scan = read(assets, "discovery.js") + "\n" + read(assets, "discovery-metadata.js")
-            + ";(function(){try{return JSON.stringify(UVDiscovery.scan({}));}" +
-            "catch(e){return JSON.stringify({url:location.href,items:[],errors:[String(e)]});}})()";
-        structure = read(assets, "discovery.js") + "\n" + read(assets, "discovery-structure.js")
-            + ";(function(){try{return JSON.stringify(UVDiscovery.scanStructure({}));}" +
-            "catch(e){return JSON.stringify({url:location.href,errors:[String(e)]});}})()";
+        String core = read(assets, "discovery.js") + "\n" + read(assets, "discovery-classify.js") + "\n";
+        documentType = core + ";UVDiscoveryCore.documentType()";
+        access = core + ";UVDiscoveryCore.accessBarrier()";
+        scan = "if(!window.UVDiscovery||!UVDiscovery.scan){\n" + core
+            + read(assets, "discovery-metadata.js") + "\n" + read(assets, "discovery-jsonld.js") + "\n"
+            + read(assets, "discovery-scan.js") + "\n}\n";
+        structure = core + read(assets, "discovery-structure.js");
+        detail = scan + structure + "\n" + read(assets, "discovery-detail.js") + "\n";
+        interaction = ";if(window.UVInteraction)UVInteraction.stop();\n" + core + read(assets, "interaction.js");
     }
 
-    String scan() { return scan; }
+    String scan(String cursor) {
+        String token = cursor == null ? "null" : JSONObject.quote(cursor);
+        return (cursor == null ? scan : "") + ";(function(){try{return JSON.stringify(UVDiscovery.scan({cursor:" + token
+            + ",scope:'listing'}));}catch(e){return JSON.stringify({url:location.href,items:[],errors:[String(e)]});}})()";
+    }
 
-    String structure() { return structure; }
+    String scanDetail(String cursor, boolean relatedOnly, boolean linkedResults) {
+        String token = cursor == null ? "null" : JSONObject.quote(cursor);
+        return (cursor == null ? detail : "") + ";JSON.stringify(UVDiscovery.scanDetail({cursor:" + token
+            + ",relatedOnly:" + relatedOnly + ",linkedResults:" + linkedResults + "}))";
+    }
+
+    String structure(boolean probe) {
+        return structure + ";JSON.stringify(UVDiscovery.scanStructure({probe:" + probe + "}))";
+    }
+
+    String observeStart() { return interaction + ";UVInteraction.start();"; }
+
+    String observeState() { return "window.UVInteraction&&JSON.stringify(UVInteraction.state())"; }
+
+    String documentType() { return documentType; }
+
+    String access() { return access; }
 
     /** Starts the site's own player without a real tap; muted playback is allowed by WebView. */
     String activatePlayer() {
@@ -51,13 +77,11 @@ final class ChannelScripts {
             if (expression != null) expressions.add(expression);
         }
         if (expressions.isEmpty()) return null;
-        StringBuilder chain = new StringBuilder("(function(){var el=null;");
-        for (int index = 0; index < expressions.size(); index++) {
-            if (index > 0) chain.append("if(!el){");
-            chain.append("el=").append(expressions.get(index)).append(';');
-            if (index > 0) chain.append('}');
+        StringBuilder chain = new StringBuilder("(function(){var el=null;").append(VISIBLE);
+        for (String expression : expressions) {
+            chain.append("if(!visible(el)){el=").append(expression).append(";}");
         }
-        chain.append("if(!el){return JSON.stringify({found:false});}");
+        chain.append("if(!visible(el)){return JSON.stringify({found:false});}");
         chain.append(actionBody(operation.interaction, input != null ? input : operation.value));
         chain.append("return JSON.stringify({found:true});})()");
         return chain.toString();
@@ -71,26 +95,19 @@ final class ChannelScripts {
             String name = JSONObject.quote(candidate.name);
             return "(function(){var n=" + name + ";var all=document.querySelectorAll(" +
                 "'[aria-label],[name],a,button,label');for(var i=0;i<all.length;i++){var e=all[i];" +
-                "if(e.getAttribute('aria-label')===n||e.getAttribute('name')===n||" +
+                "if(visible(e)&&(e.getAttribute('aria-label')===n||e.getAttribute('name')===n||" +
                 "(e.tagName==='A'||e.tagName==='BUTTON'||e.tagName==='LABEL')&&" +
-                "String(e.textContent||'').trim().slice(0,120)===n)" +
-                "return e;}return null;})()";
+                "String(e.textContent||'').trim().slice(0,120)===n))return e;}return null;})()";
         }
         if (candidate.href != null) {
             String href = JSONObject.quote(candidate.href);
             return "(function(){var h=" + href + ";var all=document.querySelectorAll('a[href]');" +
                 "for(var i=0;i<all.length;i++){var e=all[i];" +
-                "if(e.href===h||e.getAttribute('href')===h)return e;}return null;})()";
+                "if(visible(e)&&(e.href===h||e.getAttribute('href')===h))return e;}return null;})()";
         }
-        if (candidate.structuralSignature != null) {
-            String signature = JSONObject.quote(candidate.structuralSignature);
-            String tag = candidate.structuralSignature.replaceAll("\\[.*$", "");
-            tag = tag.substring(tag.lastIndexOf('>') + 1).replaceAll("[^a-z0-9-]", "");
-            if (tag.isEmpty()) tag = "*";
-            return "(function(){var want=" + signature + ";var all=document.querySelectorAll(" +
-                JSONObject.quote(tag) + ");for(var i=0;i<all.length;i++){try{" +
-                "if(window.UVDiscoveryCore&&UVDiscoveryCore.signature(all[i])===want)return all[i];" +
-                "}catch(e){}}return null;})()";
+        if (candidate.selector != null) {
+            return "(function(){for(var node of document.querySelectorAll(" + JSONObject.quote(candidate.selector) +
+                ")){if(visible(node))return node;}return null;})()";
         }
         return null;
     }
@@ -100,16 +117,15 @@ final class ChannelScripts {
             return "el.click();";
         }
         if (interaction == ChannelData.Interaction.SCROLL) {
-            return "if(el.scrollIntoView)el.scrollIntoView({block:'center'});";
+            return "if(el.scrollIntoView)el.scrollIntoView({block:'end'});";
         }
         if (interaction == ChannelData.Interaction.SELECT) {
-            String value = input == null ? "" : JSONObject.quote(input);
-            return "if(el.tagName==='SELECT'){var options=el.options||[];" +
-                "var next=null;if(" + value + "){for(var i=0;i<options.length;i++){" +
-                "if(options[i].value===" + value + "||String(options[i].text).trim()===" + value + ")" +
-                "next=options[i];}}else{next=options[Math.min(el.selectedIndex+1,options.length-1)];}" +
-                "if(next){el.value=next.value;el.dispatchEvent(new Event('input',{bubbles:true}));" +
-                "el.dispatchEvent(new Event('change',{bubbles:true}));}}else{el.click();}";
+            String value = JSONObject.quote(input == null ? "" : input);
+            return "if(el.tagName==='SELECT'){var next=Array.from(el.options).find(function(o){" +
+                "return o.value===" + value + ";});" +
+                "if(!next){return JSON.stringify({found:false});}" +
+                "el.value=next.value;el.dispatchEvent(new Event('input',{bubbles:true}));" +
+                "el.dispatchEvent(new Event('change',{bubbles:true}));}else{el.click();}";
         }
         String value = input == null ? JSONObject.quote("") : JSONObject.quote(input);
         return "var value=" + value + ";" +
@@ -119,15 +135,17 @@ final class ChannelScripts {
             "if(setter&&setter.set){setter.set.call(el,value);}else{el.value=value;}" +
             "el.dispatchEvent(new Event('input',{bubbles:true}));" +
             "el.dispatchEvent(new Event('change',{bubbles:true}));" +
-            "var scope=el.form||el.closest('[role=search],header,form')||document;" +
-            "var btn=scope.querySelector('button[type=submit],input[type=submit]," +
-            "button[aria-label*=search i],button[class*=search i],[role=button][aria-label*=search i]');" +
-            "if(btn&&btn!==el){btn.click();}" +
-            "var ev=function(t){return new KeyboardEvent(t,{key:'Enter',code:'Enter',keyCode:13,which:13," +
-            "charCode:13,bubbles:true,cancelable:true});};" +
-            "el.dispatchEvent(ev('keydown'));el.dispatchEvent(ev('keypress'));el.dispatchEvent(ev('keyup'));" +
-            "if(el.form&&typeof el.form.requestSubmit==='function'){el.form.requestSubmit();}" +
-            "else if(el.form){el.form.submit();}";
+            "if(el.form){var form=el.form;" +
+            "var submitter=Array.from(form.elements).find(function(e){" +
+            "return visible(e)&&(e.type==='submit'||e.type==='image');});" +
+            "if(submitter)form.requestSubmit(submitter);else form.requestSubmit();" +
+            "}else{var scope=el.closest('[role=search],.search-form');" +
+            "var btn=scope&&Array.from(scope.querySelectorAll('button[type=submit],input[type=submit]'))" +
+            ".find(visible);" +
+            "if(btn&&btn!==el){btn.click();}else{" +
+            "var enter={key:'Enter',code:'Enter',keyCode:13,which:13,bubbles:true,cancelable:true};" +
+            "el.dispatchEvent(new KeyboardEvent('keydown',enter));" +
+            "el.dispatchEvent(new KeyboardEvent('keyup',enter));}}";
     }
 
     private static String read(AssetManager assets, String name) throws IOException {

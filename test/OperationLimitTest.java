@@ -31,6 +31,7 @@ public class OperationLimitTest {
             .put("tags", operations("Tag", "TAG", 150))
             .put("filters", operations("Filter", "FILTER", 150));
         root.getJSONArray("filters").getJSONObject(0).put("interaction", "SELECT").put("value", "action");
+        root.getJSONArray("filters").getJSONObject(1).put("interaction", "SELECT").put("value", "");
         ChannelData.Result<ChannelData.Structure> parsed =
             ChannelData.parseStructure(JSONObject.quote(root.toString()));
         check("structure parses", parsed.ok(), true);
@@ -38,6 +39,8 @@ public class OperationLimitTest {
         check("all tags", parsed.ok() ? parsed.value.tags.size() : -1, 150);
         check("all filters", parsed.ok() ? parsed.value.filters.size() : -1, 150);
         check("filter value", parsed.ok() ? parsed.value.filters.get(0).value : "missing", "action");
+        check("empty option value is not a missing value",
+            parsed.ok() ? parsed.value.filters.get(1).value : "missing", "");
         System.out.println(fails == 0 ? "all operation limit expectations pass" : fails + " FAILED");
         System.exit(fails == 0 ? 0 : 1);
     }

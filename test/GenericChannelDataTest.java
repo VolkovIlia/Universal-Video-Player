@@ -38,6 +38,8 @@ public class GenericChannelDataTest {
             item("First", "https://fixture.test/t/one", 2),
             item("Second", "https://fixture.test/t/two", 2)));
         check("two generic cards are accepted", pair.ok() ? pair.value.items.size() : -1, 2);
+        check("generic records without type evidence stay unknown", pair.value.items.get(0).itemType,
+            ChannelData.ItemType.UNKNOWN);
 
         ChannelData.Result<ChannelData.Scan> subdomain = ChannelData.parseScan(scan("https://fixture.test/",
             item("Own subdomain", "https://media.fixture.test/t/one", 3)));

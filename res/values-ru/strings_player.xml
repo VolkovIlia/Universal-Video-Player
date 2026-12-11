@@ -1,0 +1,15 @@
+<resources>
+    <string name="player_site_related">Похожие</string>
+    <string name="player_site_info">О видео</string>
+    <string name="player_site_no_related">Сайт не указал похожие видео</string>
+    <string name="player_site_no_info">Сайт не указал сведения о видео</string>
+    <string name="player_site_loading">Читаю страницу видео…</string>
+    <string name="player_site_failed">Не удалось прочитать страницу видео</string>
+    <string name="player_site_retry">Повторить</string>
+    <string name="player_site_open">Открыть страницу видео</string>
+    <string name="player_site_actor">Актёр</string>
+    <string name="player_site_director">Режиссёр</string>
+    <string name="player_site_tag">Тег</string>
+    <string name="player_site_link">Каталог</string>
+    <string name="player_site_no_search">На этом сайте не найдено поле поиска</string>
+</resources>

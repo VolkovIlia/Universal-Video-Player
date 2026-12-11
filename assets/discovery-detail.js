@@ -1,0 +1,167 @@
+{
+const core = window.UVDiscoveryCore;
+const api = window.UVDiscovery;
+const about = '[data-video-details],.video-details,.video-info,.metadata,[itemprop=description],.description';
+const schemaVideo = node => {
+    const types = node?.['@type'];
+    return (Array.isArray(types) ? types : [types]).some(type => typeof type === 'string' &&
+        /(?:^|[\/#])(?:VideoObject|Movie|TVEpisode)$/i.test(type));
+};
+const fieldUrl = raw => typeof raw === 'string' ? raw : raw?.url || raw?.['@id'];
+const absolute = raw => {
+    if (!raw || typeof raw !== 'string' || raw.startsWith('#')) return null;
+    const url = core.resolve(raw);
+    if (!url) return null;
+    const parsed = new URL(url);
+    return core.sameHost(parsed.hostname) && !parsed.username && !parsed.password &&
+        !core.AD_PATH.test(parsed.pathname) && !core.SOCIAL_HOST.test(parsed.hostname) ? url : null;
+};
+const plain = (value, max) => {
+    let text = typeof value === 'string' ? value : '';
+    if (/<[a-z][^>]*>/i.test(text)) text = new DOMParser().parseFromString(text, 'text/html').body.textContent;
+    return text.replace(/\s+/g, ' ').trim().slice(0, max);
+};
+const meta = key => document.querySelector(`meta[property="${key}"],meta[name="${key}"]`)?.content || '';
+const mainNode = page => {
+    let result = null;
+    let score = 0;
+    const matches = node => core.canonical(fieldUrl(node?.url || node?.['@id'] || node?.mainEntityOfPage)) === page;
+    const select = (node, rank) => {
+        if (rank > score && schemaVideo(node)) { result = node; score = rank; }
+    };
+    const visit = function* (node, depth) {
+        if (!node || depth > 12) return;
+        if (Array.isArray(node)) {
+            for (const child of node) yield* visit(child, depth + 1);
+        } else if (typeof node === 'object') {
+            yield node;
+            if (node['@graph']) yield* visit(node['@graph'], depth + 1);
+        }
+    };
+    for (const script of document.querySelectorAll('script[type="application/ld+json"]')) {
+        if (script.textContent.length > 262144) continue;
+        try {
+            for (const node of visit(JSON.parse(script.textContent), 0)) {
+                if (matches(node)) select(node, 2);
+                if (node.mainEntity && (matches(node) || !fieldUrl(node.url || node['@id']))) {
+                    const entity = node.mainEntity;
+                    if (!fieldUrl(entity.url || entity['@id']) || matches(entity)) select(entity, 3);
+                }
+                if (score === 3) return result;
+            }
+        } catch (error) { /* Another script or visible details may contain the record. */ }
+    }
+    return result;
+};
+const linkBag = () => {
+    const links = [];
+    const seen = new Set();
+    const withoutHref = new Map();
+    const withHref = new Set();
+    const add = (role, value, href) => {
+        const label = plain(value, 160).replace(role === 'TAG' ? /^#/ : /^$/, '').trim();
+        const url = absolute(href);
+        if (!label || href && !url || role === 'CATALOG' && !url) return;
+        const prefix = `${role}\n${label}`;
+        const key = `${prefix}\n${url || ''}`;
+        if (seen.has(key) || !url && withHref.has(prefix)) return;
+        const previous = withoutHref.get(prefix);
+        if (url && previous) { previous.url = url; withoutHref.delete(prefix); }
+        else {
+            const item = {role, label, url};
+            links.push(item);
+            if (!url) withoutHref.set(prefix, item);
+        }
+        if (url) withHref.add(prefix);
+        seen.add(key);
+    };
+    return {add, links};
+};
+const structuredLinks = (node, add) => {
+    if (!node) return;
+    for (const [field, role] of [['actor', 'ACTOR'], ['director', 'DIRECTOR']]) {
+        const people = Array.isArray(node[field]) ? node[field] : [node[field]];
+        for (const person of people) {
+            if (typeof person === 'string') add(role, person, null);
+            else if (person) add(role, person.name, fieldUrl(person.url || person['@id']));
+        }
+    }
+    const tags = Array.isArray(node.keywords) ? node.keywords :
+        typeof node.keywords === 'string' ? node.keywords.split(',') : [];
+    for (const tag of tags) add('TAG', tag, null);
+};
+const scopeFor = () => document.querySelector('main [itemprop=mainEntity][itemscope],main[itemscope],article[itemprop=mainEntity]') ||
+    document.querySelector('h1')?.closest('article,main') || document.querySelector('main') || document.body;
+const visibleMetadata = (scope, related) => element => {
+    if (related?.contains(element) || !core.displayed(element) || element.closest('nav,footer,aside,.comments,[data-ad]')) return false;
+    const entity = element.closest('article,[itemscope][itemtype*=VideoObject]');
+    return !entity || entity === scope || entity.contains(scope);
+};
+const declaredLinks = (scope, visible, add) => {
+    for (const element of scope.querySelectorAll('[itemprop=actor],[itemprop=director],[itemprop=keywords]')) {
+        if (!visible(element)) continue;
+        const role = {actor: 'ACTOR', director: 'DIRECTOR', keywords: 'TAG'}[element.getAttribute('itemprop')];
+        const anchors = element.matches('a[href]') ? [element] : element.querySelectorAll('a[href]');
+        if (anchors.length) {
+            for (const anchor of anchors) if (visible(anchor)) add(role, core.textOf(anchor, 160), anchor.href);
+        } else {
+            const names = core.textOf(element, 320);
+            for (const name of role === 'TAG' ? names.split(',') : [names]) add(role, name, null);
+        }
+    }
+    for (const link of scope.querySelectorAll('a[href]')) {
+        if (!visible(link) || !link.closest(about)) continue;
+        const url = absolute(link.href);
+        if (!url) continue;
+        const href = new URL(url);
+        const tag = link.rel.split(/\s+/).includes('tag') || /\/tags?(\/|$)|[?&]tag=/.test(href.pathname + href.search);
+        if (tag) add('TAG', core.textOf(link, 160), url);
+        else if (/\/(?:actors?|directors?|models?|authors?|profiles?|people|categories|category|channels?|search|genres?|collections?)(?:\/|\.|$)|[?&](?:q|search|actor|profile)=/i.test(href.pathname + href.search)) {
+            add('CATALOG', core.textOf(link, 160), url);
+        }
+    }
+};
+const nextFor = root => {
+    if (root) {
+        const next = api.scanStructure({root}).pagination;
+        return next?.url ? {...next, locator: null} : next || null;
+    }
+    const tab = core.relatedTab();
+    return tab ? {id: 'related:open', kind: 'PAGINATION', locator: core.locator(tab, null),
+        url: null, interaction: 'CLICK', value: 'related-open', timeoutMs: 8000, label: core.textOf(tab, 80)} : null;
+};
+const bounded = (result, key, values) => {
+    const encoder = new TextEncoder();
+    for (const value of values) {
+        result[key].push(value);
+        if (encoder.encode(JSON.stringify(result)).length > 32000) { result[key].pop(); return false; }
+    }
+    return true;
+};
+const scanDetail = (options = {}) => {
+    const pageUrl = core.canonical(location.href);
+    const unavailable = core.accessBarrier();
+    if (unavailable) return {pageUrl, unavailable};
+    const root = options.linkedResults ? document.body : core.relatedRoot();
+    const scope = scopeFor();
+    const node = options.relatedOnly ? null : mainNode(pageUrl);
+    const visible = visibleMetadata(scope, root);
+    const bag = linkBag();
+    if (!options.relatedOnly) { structuredLinks(node, bag.add); declaredLinks(scope, visible, bag.add); }
+    const description = Array.from(scope.querySelectorAll('[itemprop=description],.video-description')).find(visible);
+    const related = root ? api.scan({scope: options.linkedResults ? 'listing' : 'related',
+        cursor: options.cursor || null, limit: 12}) : {items: [], errors: []};
+    if (related.errors.length) return {pageUrl, error: related.errors[0]};
+    const result = {pageUrl, title: plain(node?.name || node?.headline || core.textOf(scope.querySelector('h1'), 300) ||
+        meta('og:title') || document.title, 300),
+        description: options.relatedOnly ? '' : plain(node?.description || description?.innerText || meta('og:description'), 4000),
+        links: [], related: [], relatedAction: nextFor(root), relatedCursor: related.nextCursor || null,
+        relatedMore: !!related.nextCursor, relatedProgress: related.progress || 0};
+    bounded(result, 'links', bag.links.slice(0, 60));
+    const cards = related.items.filter(item => item.itemType === 'VIDEO').map(item => ({
+        title: item.title, pageUrl: item.pageUrl, posterUrl: item.posterUrl, itemType: 'VIDEO'}));
+    if (!bounded(result, 'related', cards)) result.relatedMore = true;
+    return result;
+};
+api.scanDetail = scanDetail;
+}
