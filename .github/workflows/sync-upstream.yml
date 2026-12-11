@@ -1,0 +1,75 @@
+name: Fork upstream sync
+
+on:
+  schedule:
+    - cron: '17 4 * * *'
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Merge the current stable upstream or publish fork main without merging
+        type: choice
+        options: [sync, publish-main]
+        default: sync
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fork-release
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    if: github.repository == 'VolkovIlia/Universal-Video-Player' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    outputs:
+      ready: ${{ steps.candidate.outputs.ready }}
+      base: ${{ steps.candidate.outputs.base }}
+      candidate: ${{ steps.candidate.outputs.candidate }}
+      tag: ${{ steps.candidate.outputs.tag }}
+      code: ${{ steps.candidate.outputs.code }}
+      version: ${{ steps.candidate.outputs.version }}
+      bundle_sha: ${{ steps.candidate.outputs.bundle_sha }}
+      artifact_name: fork-candidate-${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - id: candidate
+        name: Verify and merge stable upstream in a disposable checkout
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FORK_BASELINE_CODE: ${{ vars.FORK_BASELINE_CODE }}
+          MODE: ${{ inputs.mode || 'sync' }}
+        run: sh scripts/fork-release.sh prepare "$MODE" "$RUNNER_TEMP/fork-prepared"
+
+      - id: bundle
+        if: steps.candidate.outputs.ready == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: fork-candidate-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/fork-prepared/receipt.json
+            ${{ runner.temp }}/fork-prepared/candidate.bundle
+          if-no-files-found: error
+          retention-days: 10
+
+  release:
+    if: needs.prepare.outputs.ready == 'true'
+    needs: prepare
+    uses: ./.github/workflows/release.yml
+    permissions:
+      contents: write
+    secrets:
+      KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
+      KEYSTORE_PASS: ${{ secrets.KEYSTORE_PASS }}
+    with:
+      base: ${{ needs.prepare.outputs.base }}
+      candidate: ${{ needs.prepare.outputs.candidate }}
+      version: ${{ needs.prepare.outputs.version }}
+      code: ${{ needs.prepare.outputs.code }}
+      bundle_sha: ${{ needs.prepare.outputs.bundle_sha }}
+      prepared_artifact: ${{ needs.prepare.outputs.artifact_name }}

@@ -54,7 +54,6 @@ public class App extends Application {
         super.onCreate();
         app = this;
         prefs = getSharedPreferences("fmhyplay", MODE_PRIVATE);   // the name from before the rename: changing it would wipe everyone's settings
-        Update.schedule(this, false);   // the hourly check, with the app closed too
         // A new version may read things the kept brand file (6 hours) does not have yet: after an update it is fetched again
         try {
             long updated = getPackageManager().getPackageInfo(getPackageName(), 0).lastUpdateTime;
@@ -71,6 +70,8 @@ public class App extends Application {
         boolean testTv = (getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0
             && prefs.getBoolean("forceTv", false);
         tv = testTv || (!flavor.equals("android") && looksLikeTv);
+        Update.initialize();
+        Update.schedule(this, false);   // the hourly check, with the app closed too
 
         // WebLock kept one locked URL; carry it over as a favorite
         String old = getSharedPreferences("weblock", MODE_PRIVATE).getString("url", null);

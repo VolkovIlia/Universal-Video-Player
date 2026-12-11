@@ -11,9 +11,9 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.pm.PackageInstaller;
+import android.content.pm.PackageInfo;
 import android.os.Build;
 
-import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.InputStream;
@@ -23,7 +23,8 @@ import java.util.function.Consumer;
 
 /** Looks for a newer release on GitHub and installs its APK over this app (same signing key, so Android takes it as an update). */
 final class Update {
-    static final String API = "https://api.github.com/repos/AnantPlay/android/releases?per_page=15";   // newest first
+    private static final String CACHE = "forkReleaseSnapshot", MIGRATED = "forkReleaseMigrated";
+    private static long installedCode = Long.MAX_VALUE;
     static final long EVERY = 3600L * 1000;   // an hour (and at every boot, below)
     static final int HOURLY = 7001, AT_BOOT = 7002;
     private static volatile boolean busy;
@@ -31,6 +32,34 @@ final class Update {
 
     static String installed() {
         try { return App.app.getPackageManager().getPackageInfo(App.app.getPackageName(), 0).versionName; } catch (Exception e) { return "0"; }
+    }
+
+    static void initialize() {
+        try {
+            PackageInfo info = App.app.getPackageManager().getPackageInfo(App.app.getPackageName(), 0);
+            installedCode = Build.VERSION.SDK_INT >= 28 ? info.getLongVersionCode() : info.versionCode;
+        } catch (android.content.pm.PackageManager.NameNotFoundException ignored) { }
+        if (!App.prefs.getBoolean(MIGRATED, false)) {
+            App.prefs.edit().remove("updateAt").remove("updateVer").remove("updateUrl").remove("updateNotes")
+                .remove("updateSkip").putBoolean(MIGRATED, true).apply();
+        }
+    }
+
+    private static String identity() { return ForkRelease.REPO + "#" + App.flavor; }
+
+    private static JSONObject snapshot() {
+        try {
+            JSONObject saved = new JSONObject(App.prefs.getString(CACHE, "{}"));
+            return identity().equals(saved.optString("identity")) ? saved : null;
+        } catch (org.json.JSONException malformed) { return null; }
+    }
+
+    private static ForkRelease eligible() {
+        JSONObject saved = snapshot();
+        if (saved == null) return null;
+        ForkRelease release = ForkRelease.cached(saved.optString("version"), saved.optString("url"),
+            saved.optString("notes"), App.flavor);
+        return release != null && release.code > installedCode ? release : null;
     }
 
     /** On unless switched off in Settings. */
@@ -63,56 +92,52 @@ final class Update {
     }
 
     static boolean due() {
-        return auto() && !busy && System.currentTimeMillis() - App.prefs.getLong("updateAt", 0) > EVERY;
+        if (!auto() || busy) return false;
+        JSONObject saved = snapshot();
+        return saved == null || System.currentTimeMillis() - saved.optLong("checkedAt") > EVERY;
     }
 
     /** Asks GitHub for the latest release and remembers it, with the notes of every release newer than this one. Off the main thread. False when GitHub can't be reached. */
-    static boolean check() {
+    static synchronized boolean check() {
         busy = true;
         try {
-            JSONArray all = new JSONArray(Sites.readAll(Warp.openPublic(API, 6000, 20000)));
-            JSONObject r = null;
-            StringBuilder notes = new StringBuilder();
-            for (int i = 0; i < all.length(); i++) {
-                JSONObject x = all.getJSONObject(i);
-                if (x.optBoolean("draft") || x.optBoolean("prerelease")) continue;
-                if (r == null) r = x;
-                String v = x.getString("tag_name").replaceFirst("^v", "");
-                if (!newer(v, installed())) break;
-                notes.append(notes.length() == 0 ? "" : "\n\n").append(v).append('\n').append(x.optString("body").trim());
+            java.util.List<ForkRelease> releases = ForkRelease.read(App.flavor, ForkReleaseTransport::fetch);
+            JSONObject snapshot = new JSONObject().put("identity", identity())
+                .put("checkedAt", System.currentTimeMillis());
+            if (!releases.isEmpty() && releases.get(0).code > installedCode) {
+                ForkRelease first = releases.get(0);
+                snapshot.put("version", first.version).put("url", first.url).put("notes", releaseNotes(releases));
             }
-            if (r == null) return false;
-            String want = App.flavor.equals("android") ? "-Android-" : "-TV-", apk = "";
-            JSONArray assets = r.getJSONArray("assets");
-            for (int i = 0; i < assets.length() && apk.isEmpty(); i++) {
-                JSONObject a = assets.getJSONObject(i);
-                if (a.getString("name").endsWith(".apk") && a.getString("name").contains(want)) apk = a.getString("browser_download_url");
-            }
-            App.prefs.edit().putString("updateVer", r.getString("tag_name").replaceFirst("^v", "")).putString("updateUrl", apk)
-                .putString("updateNotes", notes.toString()).putLong("updateAt", System.currentTimeMillis()).apply();
+            App.prefs.edit().putString(CACHE, snapshot.toString()).apply();
             return true;
-        } catch (Exception e) {
+        } catch (java.io.IOException | org.json.JSONException error) {
             return false;
-        } finally {
-            busy = false;
+        } finally { busy = false; }
+    }
+
+    private static String releaseNotes(java.util.List<ForkRelease> releases) {
+        StringBuilder text = new StringBuilder();
+        for (ForkRelease release : releases) {
+            if (release.code <= installedCode) break;
+            if (text.length() > 0) text.append("\n\n");
+            text.append(release.version).append('\n').append(release.notes.trim());
         }
+        return text.toString();
     }
 
-    /** The newer version GitHub has, "" when this one is the latest (or the release has no APK for this build). */
     static String latest() {
-        String v = App.prefs.getString("updateVer", "");
-        return !App.prefs.getString("updateUrl", "").isEmpty() && newer(v, installed()) ? v : "";
+        ForkRelease release = eligible();
+        return release == null ? "" : release.version;
     }
 
-    /** Same as latest(), but "" after the user dismissed that version. */
     static String available() {
-        String v = latest();
-        return v.equals(App.prefs.getString("updateSkip", "")) ? "" : v;
+        String version = latest();
+        return version.equals(App.prefs.getString("forkUpdateSkip:" + identity(), "")) ? "" : version;
     }
 
-    /** What changed since this version, newest release first, as plain text ("" when unknown). */
     static String notes() {
-        return plain(App.prefs.getString("updateNotes", ""));
+        ForkRelease release = eligible();
+        return release == null ? "" : plain(release.notes);
     }
 
     /** The changelog's Markdown made readable in a dialog: bullets, no ** or backticks. */
@@ -121,22 +146,7 @@ final class Update {
     }
 
     static void skip(String version) {
-        App.prefs.edit().putString("updateSkip", version).apply();
-    }
-
-    static boolean newer(String a, String b) {
-        int[] x = nums(a), y = nums(b);
-        for (int i = 0; i < 3; i++) if (x[i] != y[i]) return x[i] > y[i];
-        return false;
-    }
-
-    private static int[] nums(String v) {
-        int[] n = new int[3];
-        String[] p = v.replaceFirst("^\\D+", "").split("\\D+");
-        for (int i = 0; i < 3 && i < p.length; i++) {
-            try { n[i] = Integer.parseInt(p[i]); } catch (NumberFormatException ignored) { }
-        }
-        return n;
+        if (version.equals(latest())) App.prefs.edit().putString("forkUpdateSkip:" + identity(), version).apply();
     }
 
     /**
@@ -144,8 +154,8 @@ final class Update {
      * @param status told (on the main thread) how it goes: "Downloading 40%", "Installing", or why it failed
      */
     static void install(Consumer<String> status) {
-        String url = App.prefs.getString("updateUrl", "");
-        if (url.isEmpty()) { status.accept(App.t(R.string.update_no_download)); return; }
+        ForkRelease release = eligible();
+        if (release == null) { status.accept(App.t(R.string.update_no_download)); return; }
         App.io.execute(() -> {
             Context app = App.app;
             PackageInstaller pi = app.getPackageManager().getPackageInstaller();
@@ -153,22 +163,10 @@ final class Update {
             try {
                 PackageInstaller.SessionParams params = new PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL);
                 params.setAppPackageName(app.getPackageName());
+                if (Build.VERSION.SDK_INT >= 31) params.setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_REQUIRED);
                 int id = pi.createSession(params);
                 session = pi.openSession(id);
-                HttpURLConnection c = Warp.open(url);
-                c.setReadTimeout(60000);
-                long total = c.getContentLengthLong(), done = 0;
-                int shown = -1;
-                try (InputStream in = c.getInputStream(); OutputStream out = session.openWrite("update", 0, total)) {
-                    byte[] buf = new byte[65536];
-                    for (int n; (n = in.read(buf)) > 0; ) {
-                        out.write(buf, 0, n);
-                        done += n;
-                        int pct = total > 0 ? (int) (done * 100 / total) : 0;
-                        if (pct != shown) { shown = pct; post(status, App.t(R.string.update_downloading, pct)); }
-                    }
-                    session.fsync(out);
-                }
+                download(release, session, status);
                 post(status, App.t(R.string.update_installing));
                 if (waiting != null) try { app.unregisterReceiver(waiting); } catch (IllegalArgumentException ignored) { }   // an earlier try that was abandoned
                 BroadcastReceiver r = waiting = new BroadcastReceiver() {
@@ -193,6 +191,25 @@ final class Update {
                 if (session != null) session.close();
             }
         });
+    }
+
+    private static void download(ForkRelease release, PackageInstaller.Session session, Consumer<String> status)
+            throws java.io.IOException {
+        HttpURLConnection connection = ForkReleaseTransport.download(release);
+        try {
+            long total = connection.getContentLengthLong(), done = 0;
+            int shown = -1;
+            try (InputStream in = connection.getInputStream(); OutputStream out = session.openWrite("update", 0, total)) {
+                byte[] buffer = new byte[65536];
+                for (int n; (n = in.read(buffer)) != -1; ) {
+                    out.write(buffer, 0, n);
+                    done += n;
+                    int progress = total > 0 ? (int) (done * 100 / total) : 0;
+                    if (progress != shown) { shown = progress; post(status, App.t(R.string.update_downloading, progress)); }
+                }
+                session.fsync(out);
+            }
+        } finally { connection.disconnect(); }
     }
 
     private static void post(Consumer<String> status, String s) {
