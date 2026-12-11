@@ -1,0 +1,141 @@
+{
+const core = window.UVDiscoveryCore;
+const api = window.UVDiscovery;
+const MAX_BYTES = 256 * 1024;
+const MAX_ITEMS = 48;
+const fieldRanks = {JSON_LD: 5, MICRODATA: 4, MEDIA: 3, OPEN_GRAPH: 3, ARIA: 2, STRUCTURAL: 2, TEXT: 1};
+const relatedLabel = /^(?:related(?: videos)?|similar(?: videos)?|recommended(?: videos)?|похожие(?: видео)?|рекомендации)$/i;
+const relatedTab = () => Array.from(document.querySelectorAll('button[aria-controls],[role=tab][aria-controls],a[aria-controls]'))
+    .find(el => core.displayed(el) && relatedLabel.test(core.textOf(el, 80)));
+const relatedRoot = () => {
+    const tab = relatedTab();
+    const controlled = tab && document.getElementById(tab.getAttribute('aria-controls'));
+    if (controlled && core.displayed(controlled)) return controlled;
+    const candidates = document.querySelectorAll('section,aside,[role=region],[role=tabpanel],[id*=related i]');
+    for (const root of candidates) {
+        if (!core.displayed(root)) continue;
+        const heading = root.querySelector(':scope > h2,:scope > h3,:scope > [role=heading]');
+        const labelled = document.getElementById(root.getAttribute('aria-labelledby') || '');
+        const title = root.getAttribute('aria-label') || core.textOf(labelled || heading, 80);
+        if (relatedLabel.test(title.trim())) return root;
+    }
+    return null;
+};
+const fields = ['title', 'posterUrl', 'description', 'durationSeconds'];
+const mergeRecord = (left, right) => {
+    for (const key of fields) {
+        if (right[key] == null || right[key] === '') continue;
+        if (left[key] == null || !left[key] ||
+            (fieldRanks[right.fieldSources[key]] || 0) > (fieldRanks[left.fieldSources[key]] || 0)) {
+            left[key] = right[key];
+            left.fieldSources[key] = right.fieldSources[key];
+        }
+    }
+    if (right.typeStrength > left.typeStrength) {
+        left.itemType = right.itemType;
+        left.typeStrength = right.typeStrength;
+    } else if (right.typeStrength === left.typeStrength && right.itemType !== left.itemType) {
+        left.itemType = 'UNKNOWN';
+    }
+    if (left.kind === 'UNKNOWN' && right.kind !== 'UNKNOWN') left.kind = right.kind;
+    if (!left.locator) left.locator = right.locator;
+    if (right.tags.length) left.tags = [...new Set(left.tags.concat(right.tags))].slice(0, 30);
+    if (right.categories.length) left.categories = [...new Set(left.categories.concat(right.categories))].slice(0, 30);
+    return left;
+};
+
+function* records(state, root, scope) {
+    if (!root) return;
+    yield* core.structuralItems(root);
+    yield* core.microdataItems(root);
+    const metadata = scope === 'listing' ? document : root;
+    for (const value of core.jsonRecords(metadata, state.errors)) {
+        yield value && value !== core.ASYNC ? core.jsonVideoItem(value) : value;
+    }
+    if (scope === 'listing') yield core.pageFallbackItem();
+}
+
+const newState = scope => {
+    const state = {url: location.href, body: document.body, scope, errors: [], pending: null,
+        key: core.canonical(location.href), cursor: null, progress: 0, documentType: core.documentType()};
+    const root = scope === 'related' ? relatedRoot() : document.body;
+    state.records = records(state, root, scope);
+    return state;
+};
+const utf8Bytes = text => {
+    let bytes = text.length;
+    for (let i = 0; i < text.length; i++) {
+        const unit = text.charCodeAt(i);
+        if (unit < 0x80) continue;
+        if (unit < 0x800) bytes++;
+        else if (unit >= 0xd800 && unit <= 0xdbff) { bytes += 2; i++; }
+        else bytes += 2;
+    }
+    return bytes;
+};
+const validItem = (item, state) => {
+    if (!item || !item.pageUrl || item.pageUrl === state.key) return false;
+    const url = new URL(item.pageUrl);
+    return !url.username && !url.password && core.sameHost(url.hostname) &&
+        !core.AD_PATH.test(url.pathname) && !item.evidence.adLike;
+};
+let active;
+let sequence = 0;
+const prefix = Math.random().toString(36).slice(2);
+const reset = () => {
+    if (active) active.records.return();
+    active = null;
+};
+const portion = (state, limit) => {
+    const items = new Map();
+    const deadline = core.clock() + 16;
+    let visited = 0;
+    let bytes = utf8Bytes(state.url) + 4096; // envelope, error and cursor fields
+    let done = false;
+    let waiting = false;
+    do {
+        const pending = state.pending;
+        const next = pending ? {value: pending} : state.records.next();
+        state.pending = null;
+        if (next.done) { done = true; break; }
+        if (next.value === core.ASYNC) { waiting = true; break; }
+        if (!pending) state.progress++;
+        if (!validItem(next.value, state)) continue;
+        visited++;
+        const candidate = next.value;
+        const size = utf8Bytes(JSON.stringify(candidate)) + 1;
+        if (size > MAX_BYTES - 4096) { state.errors.push('Слишком большая карточка сайта'); continue; }
+        if (bytes + size > MAX_BYTES) { state.pending = candidate; break; }
+        const previous = items.get(candidate.pageUrl);
+        if (previous) mergeRecord(previous, candidate);
+        else items.set(candidate.pageUrl, candidate);
+        bytes += size;
+    } while (visited < limit && core.clock() < deadline);
+    return {items: [...items.values()], done, waiting};
+};
+const scan = (input = {}) => {
+    const scope = input.scope === 'related' ? 'related' : 'listing';
+    const rawLimit = Number(input.limit);
+    const limit = rawLimit > 0 ? Math.max(1, Math.min(MAX_ITEMS, Math.floor(rawLimit))) : MAX_ITEMS;
+    const unavailable = core.accessBarrier();
+    if (unavailable) {
+        reset();
+        return {url: location.href, items: [], nextCursor: null, unavailable, errors: []};
+    }
+    if (!input.cursor) { reset(); active = newState(scope); }
+    if (!active || active.cursor !== (input.cursor || null) || active.scope !== scope ||
+        active.url !== location.href || active.body !== document.body) {
+        return {url: location.href, items: [], nextCursor: null, errors: ['Документ изменился']};
+    }
+    const chunk = portion(active, limit);
+    const nextCursor = chunk.done ? null : `${prefix}-${++sequence}`;
+    const result = {url: active.url, items: chunk.items, nextCursor, waiting: chunk.waiting, progress: active.progress,
+        documentType: active.documentType, errors: active.errors.splice(0, 10)};
+    active.cursor = nextCursor;
+    if (chunk.done) reset();
+    return result;
+};
+api.scan = scan;
+api.resetScan = reset;
+Object.assign(core, {relatedRoot, relatedTab, mergeRecord});
+}

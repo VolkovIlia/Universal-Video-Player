@@ -56,6 +56,7 @@ import androidx.webkit.WebViewFeature;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
+import org.json.JSONTokener;
 
 import java.io.ByteArrayInputStream;
 import java.io.File;
@@ -435,9 +436,17 @@ public class WebActivity extends Activity {
             @Override public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest r) {
                 String url = r.getUrl().toString(), link = clickedLink();
                 String scheme = String.valueOf(r.getUrl().getScheme()).toLowerCase();
-                if (scheme.matches("about|data|blob|javascript")) return false;
+                if (scheme.equals("javascript")) return false;
+                boolean mainFrame = r.isForMainFrame();
+                if (scheme.matches("about|data|blob") || scheme.matches("https?") &&
+                    (!mainFrame || r.isRedirect() || sameSite(url, v.getUrl()) || sameSite(url, link))) {
+                    if (mainFrame) {
+                        if (!r.isRedirect()) clearSiteDetails();
+                        else if (embedUrl != null) embedUrl = SiteAddress.normalize(url);
+                    }
+                    return false;
+                }
                 if (scheme.matches("https?")) {
-                    if (!r.isForMainFrame() || r.isRedirect() || sameSite(url, v.getUrl()) || sameSite(url, link)) return false;
                     toast(App.t(R.string.web_blocked, r.getUrl().getHost()));
                 } else if (url.equals(link)) {
                     openExternal(url);
@@ -454,7 +463,12 @@ public class WebActivity extends Activity {
                 return new WebResourceResponse("text/plain", "utf-8", new ByteArrayInputStream(new byte[0]));
             }
 
-            @Override public void onPageStarted(WebView v, String url, Bitmap f) { mainNavAt = SystemClock.uptimeMillis(); pageError = false; }
+            @Override public void onPageStarted(WebView v, String url, Bitmap f) {
+                // Some main-frame loads (such as form POSTs) skip shouldOverrideUrlLoading.
+                if (embedUrl != null && !embedUrl.equals(SiteAddress.normalize(url))) clearSiteDetails();
+                mainNavAt = SystemClock.uptimeMillis();
+                pageError = false;
+            }
 
             @Override public void doUpdateVisitedHistory(WebView v, String url, boolean reload) {
                 mainNavAt = SystemClock.uptimeMillis();
@@ -467,6 +481,7 @@ public class WebActivity extends Activity {
 
             @Override public void onPageFinished(WebView v, String url) {
                 if (pageError) return;
+                captureSiteDetails(v, url);
                 cloudflareCheck(v);
                 v.evaluateJavascript(DL_HOOK, null);
                 if (spatnav != null && !WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) v.evaluateJavascript(spatnav, null);
@@ -477,8 +492,10 @@ public class WebActivity extends Activity {
                 if (playAfterLoad) {
                     playAfterLoad = false;
                     step(App.t(R.string.web_step_play), sorry());
-                    // twice: single-page players set themselves up a few seconds after the load; never once a stream is found
-                    for (long at : new long[]{2500, 6000}) App.main.postDelayed(() -> { if (!sniffer.has() && !isFinishing()) v.evaluateJavascript("postMessage({fp:'play'},'*')", null); }, at);
+                    // single-page players draw their play control after ads/players load: keep nudging until a stream is found
+                    for (long at : new long[]{2500, 6000, 10000, 15000, 22000, 30000})
+                        App.main.postDelayed(() -> nudgePlay(v), at);
+                    for (long at : new long[]{1200, 4000, 8000}) App.main.postDelayed(WebActivity.this::handOffDeclaredMedia, at);
                 }
                 if (episodeAfterLoad != null && pendingPick == null) {   // on the show's page, not the search
                     int[] ep = episodeAfterLoad;
@@ -530,7 +547,7 @@ public class WebActivity extends Activity {
                 if (isFinishing() || isDestroyed()) return;
                 int sn = getIntent().getIntExtra("season", 0), en = getIntent().getIntExtra("episode", 0);
                 if (show != null && show.series() && en > 0) openEpisode(Math.max(1, sn), en, url);
-                else web.loadUrl(url);
+                else loadPage(web, url);
                 web.requestFocus();
             });
         });
@@ -553,6 +570,166 @@ public class WebActivity extends Activity {
         scanGen++;
         web.evaluateJavascript(CHIP, null);   // a stream is here: the button stays until the player takes it, or for you to press
         web.evaluateJavascript("postMessage({fp:'servers',gen:" + scanGen + "},'*')", null);
+    }
+
+    /** A trusted tap in the page player plus the frame bridge's play message; stops once a stream is sniffed. */
+    void nudgePlay(WebView view) {
+        if (sniffer.has() || isFinishing() || view.getWidth() == 0 || view.getHeight() == 0) return;
+        view.evaluateJavascript("postMessage({fp:'play'},'*');", null);
+        long now = SystemClock.uptimeMillis();
+        float x = view.getWidth() / 2f, y = view.getHeight() * 0.46f;
+        android.view.MotionEvent down = android.view.MotionEvent.obtain(
+            now, now, android.view.MotionEvent.ACTION_DOWN, x, y, 0);
+        android.view.MotionEvent up = android.view.MotionEvent.obtain(
+            now, now + 40, android.view.MotionEvent.ACTION_UP, x, y, 0);
+        view.dispatchTouchEvent(down);
+        view.dispatchTouchEvent(up);
+        down.recycle();
+        up.recycle();
+    }
+
+    static final String DECLARED_MEDIA = "(function(){try{var defs=[];" +
+        "Object.keys(window).forEach(function(k){if(k.indexOf('flashvars_')===0&&window[k]&&" +
+        "Array.isArray(window[k].mediaDefinitions))defs=defs.concat(window[k].mediaDefinitions);});" +
+        "var mimeFor=function(u,f){f=String(f||'').toLowerCase();if(f==='hls'||/\\.m3u8(\\?|$)/i.test(u))return 'application/x-mpegURL';" +
+        "if(/\\.mpd(\\?|$)/i.test(u))return 'application/dash+xml';if(f==='mp4'||/\\.mp4(\\?|$)/i.test(u))return 'video/mp4';return '';};" +
+        "var score=function(d){var u=d&&(d.videoUrl||d.url);if(!u||d.remote)return -1;" +
+        "var f=String(d.format||'').toLowerCase();if(/\\.m3u8(\\?|$)/i.test(u)||f==='hls')return 3;if(/\\.mpd(\\?|$)/i.test(u))return 2;" +
+        "if(f==='mp4'||/\\.mp4(\\?|$)/i.test(u))return 1;return 0;};" +
+        "var ranked=defs.filter(function(d){return score(d)>0;});" +
+        "ranked.sort(function(a,b){var diff=score(b)-score(a);if(diff)return diff;" +
+        "return Math.abs((+a.height||1080)-720)-Math.abs((+b.height||1080)-720);});" +
+        "var choices=[],seen={},selected=null;" +
+        "for(var i=0;i<ranked.length;i++){var d=ranked[i],u=d.videoUrl||d.url;if(!u)continue;" +
+        "var abs=new URL(u,location.href).href,f=String(d.format||'').toLowerCase(),mime=mimeFor(abs,f);" +
+        "var h=+d.height||parseInt(String(d.quality||''),10)||0;" +
+        "if(!selected)selected={url:abs,dash:/\\.mpd(\\?|$)/i.test(abs),mime:mime};" +
+        "if(!seen[abs]&&mime){seen[abs]=1;choices.push({label:h?h+'p':'Quality '+(choices.length+1),url:abs,mime:mime,height:h});}}" +
+        "choices.sort(function(a,b){return b.height-a.height;});" +
+        "if(selected){return JSON.stringify({url:selected.url,dash:selected.dash,mime:selected.mime," +
+        "qualities:choices.length>1?choices:[]});}" +
+        "var s=document.querySelector('video source[src],video[src],meta[property=\"og:video:secure_url\"]," +
+        "meta[property=\"og:video:url\"]');var u=s&&(s.src||s.content||s.getAttribute('src'));" +
+        "if(u&&/^https?:/i.test(new URL(u,location.href).href)){var declared=s.getAttribute&&s.getAttribute('type')||'';" +
+        "var mime=declared||mimeFor(u);return JSON.stringify({url:new URL(u,location.href).href," +
+        "dash:/\\.mpd(\\?|$)/i.test(u),mime:mime,qualities:[]});}" +
+        "var links=document.querySelectorAll('.extlink[href],a[href*=\"streamcash.to/\"]," +
+        "a[href*=\"vidara.\"],a[href*=\"lulustream.com/\"],a[href*=\"doodstream.\"],a[href*=\"playmogo.com/\"]');" +
+        "for(var n=0;n<links.length;n++){var href=links[n].href;" +
+        "if(/^https?:/i.test(href)&&new URL(href).hostname!==location.hostname)" +
+        "return JSON.stringify({url:null,external:href});}return JSON.stringify({url:null});" +
+        "}catch(e){return JSON.stringify({url:null,error:String(e)});}})()";
+
+    private boolean directStarted;
+    private ChannelScripts siteScripts;
+    private String embedUrl;   // expected main-frame document as the external player redirects
+    private String siteSnapshotPage, siteSnapshot, sitePlayerItem;
+    private int siteSnapshotTicket;
+
+    private void clearSiteDetails() {
+        if (embedUrl != null) directStarted = false;
+        embedUrl = siteSnapshotPage = siteSnapshot = null;
+        siteSnapshotTicket++;
+    }
+
+    private void loadPage(WebView view, String url) {
+        clearSiteDetails();
+        view.loadUrl(url);
+    }
+
+    private String sitePage(String url) {
+        String page = ChannelDetail.trusted(url, siteUrl);
+        return page != null && !Sniffer.path(page).matches("(?i).*(/embed/|\\.(mp4|m3u8|mpd|webm)$).*") ? page : null;
+    }
+
+    private void captureSiteDetails(WebView view, String url) {
+        if (embedUrl != null) return;
+        String page = sitePage(url);
+        if (page == null) return;
+        if (siteScripts == null) {
+            try { siteScripts = new ChannelScripts(getAssets()); }
+            catch (IOException missing) { return; }
+        }
+        if (page.equals(siteSnapshotPage) && siteSnapshot != null) return;
+        siteSnapshotPage = page;
+        siteSnapshot = null;
+        int ticket = ++siteSnapshotTicket;
+        view.evaluateJavascript(siteScripts.scanDetail(null, false, false), value -> {
+            if (ticket == siteSnapshotTicket && !isFinishing() && page.equals(ChannelItems.key(view.getUrl()))) {
+                siteSnapshot = JsonWire.unwrap(value);
+            }
+        });
+    }
+
+    private Intent withSiteContext(Intent target) {
+        sitePlayerItem = embedUrl != null ? siteSnapshotPage : sitePage(web.getUrl());
+        String snapshot = sitePlayerItem != null && sitePlayerItem.equals(siteSnapshotPage) ? siteSnapshot : null;
+        return SiteVideoContext.attach(target, siteUrl, sitePlayerItem, snapshot);
+    }
+
+    private void followEmbed(String external) {
+        if (embedUrl != null) return;
+        String destination = SiteAddress.normalize(external);
+        if (destination == null) return;
+        String page = sitePage(web.getUrl());
+        if (!java.util.Objects.equals(page, siteSnapshotPage)) siteSnapshot = null;
+        siteSnapshotPage = page;
+        embedUrl = destination;
+        playAfterLoad = true;
+        step(App.t(R.string.web_step_loading), null);
+        web.loadUrl(external);
+    }
+
+    /** Pornhub and similar pages declare their HLS/MP4 URL before any play gesture. */
+    void handOffDeclaredMedia() {
+        if (directStarted || isFinishing() || !resumed
+            || !App.prefs.getBoolean("native", true) || PlayerActivity.current != null) return;
+        int ticket = siteSnapshotTicket;
+        web.evaluateJavascript(DECLARED_MEDIA, raw -> {
+            if (ticket != siteSnapshotTicket || directStarted || isFinishing()
+                || !App.prefs.getBoolean("native", true) || PlayerActivity.current != null) return;
+            String text = null;
+            try {
+                Object value = new JSONTokener(String.valueOf(raw)).nextValue();
+                text = value instanceof String ? (String) value
+                    : value instanceof JSONObject ? value.toString() : null;
+                if (text == null) return;
+                JSONObject json = new JSONObject(text);
+                String url = json.optString("url", "");
+                if (url.isEmpty()) {
+                    followEmbed(json.optString("external", ""));
+                    return;
+                }
+                if (!url.matches("(?i)^https?://.+")) return;
+                org.json.JSONArray qualities = json.optJSONArray("qualities");
+                boolean multiple = qualities != null && qualities.length() > 1;
+                // One declared URL is not better than the stream the page already asked for;
+                // a multi-quality declaration is, because it restores the Quality button.
+                if (sniffer.has() && !multiple) return;
+                directStarted = true;
+                sniffer.fresh();
+                HashMap<String, String> headers = new HashMap<>();
+                headers.put("User-Agent", web.getSettings().getUserAgentString());
+                headers.put("Icy-MetaData", "1");   // Pornhub CDN returns 410 without the player metadata header
+                String ref = web.getUrl();
+                if (ref != null) {
+                    headers.put("Referer", ref);
+                    String pageOrigin = originOf(ref);
+                    if (pageOrigin != null && !pageOrigin.equals(originOf(url))) headers.put("Origin", pageOrigin);
+                }
+                step("done", App.t(R.string.web_step_done), sorry());
+                Intent in = getIntent();
+                Intent player = PlayerActivity.open(this, url, json.optBoolean("dash"), headers,
+                    sniffer.subtitles(), String.valueOf(web.getTitle())).putExtra("siteUrl", siteUrl)
+                    .putExtra("pageTitle", String.valueOf(web.getTitle())).putExtra("site", site).putExtra("image", lastPoster)
+                    .putExtra("pageUrl", web.getUrl()).putExtra("noCookie", true)
+                    .putExtra("qualities", String.valueOf(json.optJSONArray("qualities")))
+                    .putExtra("forceMime", json.optString("mime", ""))
+                    .putExtra("imdb", in.getStringExtra("imdb")).putExtra("series", in.getBooleanExtra("series", false))
+                    .putExtra("season", in.getIntExtra("season", 0)).putExtra("episode", in.getIntExtra("episode", 0));
+                startActivityForResult(withSiteContext(player), REQ_PLAY);
+            } catch (Exception ignored) { }
+        });
     }
 
     // Hand the stream over, but let the server scan finish first (it needs the page awake; the player pauses it), at most 3 s (a Servers menu takes a second to open)
@@ -585,11 +762,12 @@ public class WebActivity extends Activity {
         // Keep the page's own player quiet underneath
         web.evaluateJavascript("postMessage({fp:'pause',hold:1},'*');document.querySelectorAll('video,audio').forEach(m=>m.pause());var c=document.getElementById('fp-native');c&&c.remove()", null);
         Intent in = getIntent();
-        startActivityForResult(PlayerActivity.open(this, h.url, h.dash, hd, sniffer.subtitles(), String.valueOf(web.getTitle()))
+        Intent player = PlayerActivity.open(this, h.url, h.dash, hd, sniffer.subtitles(), String.valueOf(web.getTitle()))
             .putExtra("pageTitle", String.valueOf(web.getTitle())).putExtra("pageUrl", String.valueOf(web.getUrl())).putExtra("site", site)
             .putExtra("siteUrl", siteUrl).putExtra("image", lastPoster)
             .putExtra("imdb", in.getStringExtra("imdb")).putExtra("series", in.getBooleanExtra("series", false))
-            .putExtra("season", in.getIntExtra("season", 0)).putExtra("episode", in.getIntExtra("episode", 0)), REQ_PLAY);
+            .putExtra("season", in.getIntExtra("season", 0)).putExtra("episode", in.getIntExtra("episode", 0));
+        startActivityForResult(withSiteContext(player), REQ_PLAY);
     }
 
     /** The Sub / Dub (or language) picked in the player's Servers list is remembered per site and used on the next pages. */
@@ -667,9 +845,9 @@ public class WebActivity extends Activity {
                 if (go != null) {
                     pendingQuery = pendingPick = null;   // the episode's own page: no search for the name on it
                     playAfterLoad = true;
-                    web.loadUrl(go);
+                    loadPage(web, go);
                 }
-                else if (fallback != null) { holdForEpisode = true; episodeAfterLoad = new int[]{season, episode}; web.loadUrl(fallback); }
+                else if (fallback != null) { holdForEpisode = true; episodeAfterLoad = new int[]{season, episode}; loadPage(web, fallback); }
                 else { holdForEpisode = true; pressEpisode(season, episode); }
             });
         });
@@ -719,7 +897,7 @@ public class WebActivity extends Activity {
         if (url.equals(lastOpened) && SystemClock.uptimeMillis() - lastOpenedAt < 3000) return;
         lastOpened = url;
         lastOpenedAt = SystemClock.uptimeMillis();
-        v.loadUrl(url);
+        loadPage(v, url);
     }
 
     /**
@@ -764,7 +942,7 @@ public class WebActivity extends Activity {
             startActivity(i);
         } catch (ActivityNotFoundException e) {
             String fallback = i.getStringExtra("browser_fallback_url");
-            if (fallback != null && fallback.matches("(?i)https?://.*")) web.loadUrl(fallback);
+            if (fallback != null && fallback.matches("(?i)https?://.*")) loadPage(web, fallback);
             else toast(App.t(R.string.web_no_app, url));
         }
     }
@@ -951,6 +1129,7 @@ public class WebActivity extends Activity {
 
     @Override protected void onActivityResult(int req, int res, Intent data) {
         if (req == REQ_PLAY) {
+            if (res == PlayerActivity.RESULT_SITE_ACTION && siteAction(data)) return;
             // Back from the player: offer the way back (a server switch keeps the page going, it is about to load the new stream)
             // The episode the catalog opened may not be the one picked on the site from here on
             if (pendingEpisode == null) {
@@ -971,6 +1150,32 @@ public class WebActivity extends Activity {
             } else if (data != null && data.getData() != null) out = new Uri[]{data.getData()};
         }
         finishFile(out);
+    }
+
+    private boolean siteAction(Intent data) {
+        SiteVideoContext.Choice choice = SiteVideoContext.choice(data, siteUrl, sitePlayerItem);
+        if (choice == null) return false;
+        if (choice.action == SiteVideoContext.Action.PLAY) {
+            directStarted = holdForEpisode = false;
+            playAfterLoad = true;
+            pendingEpisode = episodeAfterLoad = null;
+            pendingQuery = pendingPick = null;
+            getIntent().removeExtra("imdb");
+            getIntent().removeExtra("series");
+            getIntent().removeExtra("season");
+            getIntent().removeExtra("episode");
+            show = null;
+            sniffer.fresh();
+            loadPage(web, choice.url);
+        } else {
+            web.evaluateJavascript("postMessage({fp:'pause',hold:1},'*')", null);
+            Intent channel = new Intent(this, ChannelActivity.class).putExtra("site", siteUrl)
+                .putExtra("siteItemUrl", sitePlayerItem).putExtra("siteLabel", choice.label);
+            if (choice.action == SiteVideoContext.Action.SEARCH) channel.putExtra("siteSearch", choice.label);
+            else channel.putExtra("siteBrowse", choice.url);
+            startActivity(channel);
+        }
+        return true;
     }
 
     @Override public boolean dispatchKeyEvent(KeyEvent e) {
@@ -1140,7 +1345,6 @@ public class WebActivity extends Activity {
         capture.run();
         super.onPause();
         web.onPause();
-        web.pauseTimers();       // a page that isn't on screen must not keep running its scripts and ads
         CookieManager.getInstance().flush();
     }
 
@@ -1163,12 +1367,12 @@ public class WebActivity extends Activity {
             web.evaluateJavascript(clickJs(k), null);
         }
         web.onResume();
-        web.resumeTimers();
     }
 
     // A WebView still attached to the window can't be destroyed: Chromium keeps it, and with it this activity.
     // Detach first, drop every callback that points back here, then destroy.
     @Override protected void onDestroy() {
+        siteSnapshotTicket++;
         if (active == this) active = null;
         Warp.route(true);
         App.main.removeCallbacks(capture);
@@ -1208,7 +1412,7 @@ public class WebActivity extends Activity {
                 String s = in.getText().toString().trim();
                 if (s.isEmpty()) return;
                 if (!s.matches("(?i)^[a-z][a-z0-9+.-]*://.*")) s = s.contains(".") && !s.contains(" ") ? "https://" + s : "https://duckduckgo.com/?q=" + Uri.encode(s);
-                web.loadUrl(s);
+                loadPage(web, s);
             })
             .setNegativeButton(android.R.string.cancel, null).show();
         in.requestFocus();

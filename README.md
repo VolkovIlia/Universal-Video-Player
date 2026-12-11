@@ -27,6 +27,7 @@
 
 ## What it does
 
+- Turns a site address into a channel: enter `pornhub.com` or `sxyprn.net`, then browse its real catalog with search, categories, tags and filters
 - Plays the stream a site starts in a hardware-accelerated player, with the site's servers, qualities, episodes and Sub / Dub as player buttons
 - Works with a TV remote and with touch; blocks ads and pop-ups
 - Resumes where you stopped on any site, skips intros, finds subtitles in any language
@@ -53,7 +54,7 @@ warp/build.sh   # WARP helper (Go, Android NDK)
 ./build.sh      # Android SDK 34, JDK 17+
 ```
 
-Details in the [build guide](https://anantplay.github.io/android/build.html).
+Details in the [build guide](https://anantplay.github.io/android/build.html). ADB startup and device checks: [docs/adb.md](docs/adb.md).
 
 ## Support
 

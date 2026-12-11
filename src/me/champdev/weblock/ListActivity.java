@@ -12,6 +12,7 @@ public class ListActivity extends Home {
     // after the system restarts the app in the background this screen closes back to the row
     static String name = "";
     static List<Catalog.Title> titles;
+    private CatalogSearchGrid searchGrid;
 
     static void open(Activity from, String name, List<Catalog.Title> titles) {
         ListActivity.name = name;
@@ -19,9 +20,22 @@ public class ListActivity extends Home {
         from.startActivity(new Intent(from, ListActivity.class));
     }
 
+    static void openSearch(Activity from, String query, String type) {
+        from.startActivity(new Intent(from, ListActivity.class).putExtra("searchQuery", query)
+            .putExtra("searchType", type));
+    }
+
     @Override boolean tabs() { return false; }
 
     @Override void build() {
+        String query = getIntent().getStringExtra("searchQuery");
+        if (query != null) {
+            String type = getIntent().getStringExtra("searchType");
+            if (searchGrid == null && ("movie".equals(type) || "series".equals(type))) {
+                searchGrid = new CatalogSearchGrid(this, query, type);
+            }
+            return;
+        }
         col.removeAllViews();
         firstCard = null;
         if (titles == null) { finish(); return; }
@@ -32,5 +46,10 @@ public class ListActivity extends Home {
         for (Catalog.Title t : titles) grid.add(posterCard(t, grid.cell));
         android.view.View first = firstCard;   // at once; not when coming back to this list (the focus returns to the card it left)
         if (App.tv && first != null && !skipFocus && !first.requestFocus()) col.post(first::requestFocus);
+    }
+
+    @Override protected void onDestroy() {
+        if (searchGrid != null) searchGrid.close();
+        super.onDestroy();
     }
 }

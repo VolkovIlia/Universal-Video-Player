@@ -36,6 +36,7 @@
     <string name="player_subs_file">Subtitles %1$d (%2$s)</string>
     <string name="player_channel_offline">Channel is offline (%1$s)</string>
     <string name="player_cant_play">AnantPlayer could not play this (%1$s), back to the page</string>
+    <string name="player_retrying">Retrying playback (%1$d/%2$d)…</string>
     <string name="player_resumed_at">Resumed at %1$s</string>
     <string name="player_live">LIVE</string>
     <string name="player_no_servers">No servers list found on this page</string>
@@ -124,5 +125,18 @@
     <string name="player_more">More</string>
     <string name="player_channels">Channels</string>
     <string name="player_more_watch">More to watch</string>
+    <string name="player_site_related">Related</string>
+    <string name="player_site_info">About this video</string>
+    <string name="player_site_no_related">The site did not specify related videos</string>
+    <string name="player_site_no_info">The site did not provide video details</string>
+    <string name="player_site_loading">Reading the video page…</string>
+    <string name="player_site_failed">Could not read the video page</string>
+    <string name="player_site_retry">Retry</string>
+    <string name="player_site_open">Open the video page</string>
+    <string name="player_site_actor">Actor</string>
+    <string name="player_site_director">Director</string>
+    <string name="player_site_tag">Tag</string>
+    <string name="player_site_link">Browse</string>
+    <string name="player_site_no_search">No search field was found on this site</string>
     <string name="player_auto_up_to">Auto · up to %1$s</string>
 </resources>

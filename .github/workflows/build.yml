@@ -14,6 +14,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-java@v4
         with:
@@ -35,19 +37,10 @@ jobs:
       - name: Build the WARP helper
         run: warp/build.sh
 
-      # With the key stored as secrets the APKs are signed with the project key; without them (forks, pull requests)
-      # build.sh makes a throw-away key, fine for checking that it builds
-      - name: Signing key
+      - name: Build with a disposable signing key
         env:
-          KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
-          KEYSTORE_PASS: ${{ secrets.KEYSTORE_PASS }}
-        run: |
-          if [ -n "$KEYSTORE_B64" ]; then
-            echo "$KEYSTORE_B64" | base64 -d > release.jks
-            printf %s "$KEYSTORE_PASS" > release.pass
-          fi
-
-      - name: Build
+          SMOKE_SIGN: '1'
+          BUILD_TOOLS_VERSION: 35.0.0
         run: ./build.sh
 
       - name: Check the APKs

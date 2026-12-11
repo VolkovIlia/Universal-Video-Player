@@ -208,8 +208,12 @@ final class Warp {
 
     /** Plain HTTP for the app's own fetches (site list, blocklist, icons), through WARP when it's on. */
     static HttpURLConnection open(String url) throws IOException {
+        return connect(url, appProxy(), 15000, 30000);
+    }
+
+    static Proxy appProxy() {
         int p = port;
-        return connect(url, p > 0 ? new Proxy(Proxy.Type.HTTP, new InetSocketAddress("127.0.0.1", p)) : Proxy.NO_PROXY, 15000, 30000);
+        return p > 0 ? new Proxy(Proxy.Type.HTTP, new InetSocketAddress("127.0.0.1", p)) : Proxy.NO_PROXY;
     }
 
     static HttpURLConnection connect(String url, Proxy proxy, int connectMs, int readMs) throws IOException {

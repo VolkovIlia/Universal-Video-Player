@@ -4,17 +4,19 @@ import android.text.Editable;
 import android.text.InputType;
 import android.text.TextWatcher;
 import android.view.Gravity;
+import android.view.View;
 import android.view.WindowManager;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.EditText;
+import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
-import java.util.concurrent.CompletableFuture;
+import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -29,9 +31,10 @@ public class SearchActivity extends Home {
     boolean keyboardShown;
     final Runnable render = this::showResults;
     final Runnable fetchTitles = this::searchTitles;
-    List<Catalog.Title> titles = new ArrayList<>();
-    String titlesFor = "";
-    boolean titlesFailed;   // the catalog could not be reached for titlesFor
+    private CatalogSearchPage.Results[] titles;
+    private String titlesFor = "";
+    private long titleGeneration, titleRender;
+    private Set<String> anime = java.util.Collections.emptySet();
 
     @Override boolean tabs() { return false; }
 
@@ -40,6 +43,7 @@ public class SearchActivity extends Home {
     @Override protected void onDestroy() {
         App.main.removeCallbacks(render);   // a pending redraw must not outlive the screen
         App.main.removeCallbacks(fetchTitles);
+        titleGeneration++;
         super.onDestroy();
     }
 
@@ -80,6 +84,11 @@ public class SearchActivity extends Home {
             @Override public void onTextChanged(CharSequence s, int a, int b, int c) { }
             @Override public void afterTextChanged(Editable e) {
                 query = e.toString();
+                if (!titlesFor.equals(query.trim())) {
+                    titles = null;
+                    titlesFor = "";
+                    titleGeneration++;
+                }
                 if (query.isEmpty()) showRecent();
                 if (App.tv) return;   // a TV searches on Enter (the keyboard's Search key): the page stays still while the remote types
                 // Nothing is searched or redrawn until typing pauses
@@ -186,9 +195,20 @@ public class SearchActivity extends Home {
     /** The whole list while the box is empty (an empty box filters nothing by itself). */
     void showRecent() {
         android.widget.AutoCompleteTextView ac = (android.widget.AutoCompleteTextView) box;
-        if (!ac.hasFocus() || ac.getText().length() > 0 || isFinishing()) return;
-        ac.setAdapter(recentAdapter());   // read again: a search made on this screen is in it
-        ((android.widget.ArrayAdapter<?>) ac.getAdapter()).getFilter().filter(null, n -> { if (n > 0 && ac.hasFocus() && ac.getText().length() == 0 && !isFinishing()) ac.showDropDown(); });
+        ac.post(() -> {
+            if (!canShowRecent(ac)) return;
+            android.widget.ArrayAdapter<String> adapter = recentAdapter();
+            ac.setAdapter(adapter);
+            adapter.getFilter().filter(null, n -> {
+                if (n > 0 && canShowRecent(ac) && ac.getAdapter() == adapter) ac.showDropDown();
+            });
+        });
+    }
+
+    private boolean canShowRecent(android.widget.AutoCompleteTextView ac) {
+        // Filtering can finish after build() has replaced the view or after its window closed.
+        return ac == box && ac.getWindowToken() != null && ac.hasWindowFocus() && ac.hasFocus()
+            && ac.getText().length() == 0 && !isFinishing() && !isDestroyed();
     }
 
     /** Opening a result (a title, a site, a channel) keeps the search; a screen lock, Home or the voice dialog does not. */
@@ -220,25 +240,7 @@ public class SearchActivity extends Home {
         found.sort((a, b) -> Integer.compare(rank(a, first), rank(b, first)));
 
         String q = query.trim();
-        boolean pending = q.length() >= 2 && !titlesFor.equals(q);
-        boolean haveTitles = titlesFor.equals(q) && !titles.isEmpty(), failed = titlesFor.equals(q) && titlesFailed;
-        if (pending) {
-            results.addView(heading(App.t(R.string.search_movies_series)));
-            results.addView(searching());
-        } else if (haveTitles) {
-            // One sideways row each, so channels and sites below stay in view
-            for (boolean series : new boolean[]{false, true}) {
-                List<Catalog.Title> kind = new ArrayList<>();
-                for (Catalog.Title t : titles) if (t.series() == series) kind.add(t);
-                if (kind.isEmpty()) continue;
-                String name = App.t(series ? R.string.search_series_n : R.string.search_movies_n, kind.size());
-                results.addView(heading(name));
-                posterRow(row(results), query, kind);
-            }
-        } else if (failed) {
-            results.addView(heading(App.t(R.string.search_movies_series)));
-            results.addView(note(App.t(R.string.search_catalog_failed)));
-        }
+        boolean titleStatus = showTitleRows(q);
         // IPTV channels whose name, group or list has every typed word (plain contains: there are thousands)
         List<Iptv.Channel> chans = new ArrayList<>();
         for (Iptv.Channel c : Iptv.list("all", "")) {
@@ -248,7 +250,7 @@ public class SearchActivity extends Home {
             if (all) chans.add(c);
         }
 
-        if (seen.isEmpty() && found.isEmpty() && chans.isEmpty() && !haveTitles && !pending && !failed) {
+        if (seen.isEmpty() && found.isEmpty() && chans.isEmpty() && !titleStatus) {
             TextView none = text(App.t(R.string.search_nothing, q), sp(16, 14), MUTED, false);
             none.setPadding(dp(4), dp(16), 0, 0);
             results.addView(none);
@@ -283,39 +285,153 @@ public class SearchActivity extends Home {
         }
     }
 
-    /** Asks the catalog for movies and series matching what is typed (after a short pause), then redraws. */
-    void searchTitles() {
-        final String q = query.trim();
-        if (q.length() < 2 || q.equals(titlesFor)) return;
-        String extra = "search=" + android.net.Uri.encode(q);
-        // Movies, series and Kitsu's anime list (only for the Anime label) at the same time
-        {
-            CompletableFuture<java.util.Set<String>> anime = CompletableFuture.supplyAsync(() -> Catalog.animeIds(q), lane);
-            CompletableFuture.supplyAsync(() -> Catalog.list("movie", extra), lane)
-                .thenCombine(CompletableFuture.supplyAsync(() -> Catalog.list("series", extra), lane), (movies, series) -> {
-                    List<Catalog.Title> all = new ArrayList<>();
-                    if (movies != null) all.addAll(movies.subList(0, Math.min(20, movies.size())));   // 20 a kind at most
-                    if (series != null) all.addAll(series.subList(0, Math.min(20, series.size())));
-                    java.util.Set<String> ids = anime.join();
-                    for (Catalog.Title t : all) t.anime = ids.contains(t.id);
-                    // Cinemeta also returns loose matches (a series named "...Ankara..." for "kantara"): titles with every typed word come first,
-                    // then newest to oldest in each group
-                    String[] words = q.toLowerCase(Locale.ROOT).split("\\s+");
-                    all.sort(java.util.Comparator.<Catalog.Title, Boolean>comparing(t -> !matches(t.name, words))
-                        .thenComparing(t -> -Catalog.startYear(t.year)));
-                    boolean failed = movies == null && series == null;
-                    runOnUiThread(() -> {
-                        if (!q.equals(query.trim())) return;
-                        titles = all;
-                        titlesFor = q;
-                        titlesFailed = failed;
-                        showResults();
-                        // Enter on a TV: the results come after it, so the remote goes to the first one now (unless it already moved there)
-                        if (focusResults && firstCard != null) { focusResults = false; if (!inside(getCurrentFocus(), results)) firstCard.requestFocus(); }
-                    });
-                    return null;
+    private boolean showTitleRows(String q) {
+        long rendered = ++titleRender;
+        if (q.length() < 2) return false;
+        if (titles == null || !titlesFor.equals(q)) {
+            results.addView(heading(App.t(R.string.search_movies_series)));
+            results.addView(searching());
+            return true;
+        }
+        long generation = titleGeneration;
+        boolean shown = false;
+        for (CatalogSearchPage.Results kind : titles) {
+            boolean series = kind.type.equals("series");
+            if (kind.titles.isEmpty() && kind.end) continue;
+            shown = true;
+            results.addView(titleHeading(kind, series));
+            if (kind.error != null) {
+                results.addView(note(App.t(R.string.search_catalog_failed)));
+                TextView retry = text(App.t(R.string.search_page_retry), sp(15, 13), TEXT, true);
+                retry.setMinHeight(dp(44));
+                focusable(retry, dp(10));
+                retry.setOnClickListener(v -> {
+                    if (currentTitleAction(kind, generation, rendered) && kind.error != null) {
+                        request(kind, generation, true);
+                    }
                 });
-        };
+                results.addView(retry);
+            } else if (kind.titles.isEmpty()) {
+                results.addView(searching());
+            } else {
+                LinearLayout row = row(results);
+                ((HorizontalScrollView) row.getParent()).setTag(kind);
+                int count = Math.min(15, kind.titles.size());
+                for (int i = 0; i < count; i++) row.addView(posterCard(kind.titles.get(i), posterW()));
+            }
+        }
+        return shown;
+    }
+
+    private View titleHeading(CatalogSearchPage.Results kind, boolean series) {
+        TextView count = heading(App.t(series ? R.string.search_series_n : R.string.search_movies_n,
+            kind.titles.size()));
+        if (kind.titles.isEmpty()) return count;
+        LinearLayout row = new LinearLayout(this);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.addView(count, new LinearLayout.LayoutParams(0, -2, 1));
+        TextView all = text(App.t(series ? R.string.search_all_series : R.string.search_all_movies),
+            sp(15, 13), TEXT, true);
+        all.setGravity(Gravity.CENTER);
+        all.setMinHeight(dp(44));
+        all.setPadding(dp(8), 0, dp(8), 0);
+        focusable(all, dp(10));
+        long generation = titleGeneration, rendered = titleRender;
+        all.setOnClickListener(v -> {
+            if (currentTitleAction(kind, generation, rendered) && !kind.titles.isEmpty()) {
+                ListActivity.openSearch(this, kind.query, kind.type);
+            }
+        });
+        row.addView(all);
+        return row;
+    }
+
+    private boolean currentTitleAction(CatalogSearchPage.Results kind, long generation, long rendered) {
+        return rendered == titleRender && current(generation, kind.query) && kind.query.equals(titlesFor);
+    }
+
+    private void refreshTitleResults() {
+        View focus = getCurrentFocus();
+        HorizontalScrollView movies = results.findViewWithTag(titles[0]);
+        HorizontalScrollView series = results.findViewWithTag(titles[1]);
+        showResults();
+        restoreTitleRow(movies, focus);
+        restoreTitleRow(series, focus);
+    }
+
+    private void restoreTitleRow(HorizontalScrollView previous, View focus) {
+        if (previous == null) return;
+        HorizontalScrollView replacement = results.findViewWithTag(previous.getTag());
+        if (replacement == null) return;
+        if (inside(focus, previous) && focus.getTag() instanceof String) {
+            View poster = keyed(replacement, (String) focus.getTag());
+            if (poster != null) poster.requestFocus();
+        }
+        // Keep a pending offset on the row in case the other provider answers before layout.
+        Integer pending = (Integer) previous.getChildAt(0).getTag();
+        int x = pending == null ? previous.getScrollX() : pending;
+        if (x == 0) return;
+        View row = replacement.getChildAt(0);
+        row.setTag(x);
+        replacement.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
+            @Override public void onLayoutChange(View view, int left, int top, int right, int bottom,
+                                                 int oldLeft, int oldTop, int oldRight, int oldBottom) {
+                replacement.removeOnLayoutChangeListener(this);
+                row.setTag(null);
+                replacement.scrollTo(x, 0);
+            }
+        });
+    }
+
+    /** Independent first-page previews; Kitsu labels an answer but never gates it. */
+    void searchTitles() {
+        String q = query.trim();
+        if (q.length() < 2) return;
+        if (titles == null || !q.equals(titlesFor)) {
+            titlesFor = q;
+            long generation = ++titleGeneration;
+            titles = new CatalogSearchPage.Results[] {
+                new CatalogSearchPage.Results("movie", q), new CatalogSearchPage.Results("series", q)
+            };
+            anime = java.util.Collections.emptySet();
+            lane.execute(() -> {
+                Set<String> ids = Catalog.animeIds(q);
+                runOnUiThread(() -> {
+                    if (!current(generation, q)) return;
+                    anime = ids;
+                    for (CatalogSearchPage.Results kind : titles) markAnime(kind.titles);
+                    refreshTitleResults();
+                });
+            });
+        }
+        for (CatalogSearchPage.Results kind : titles) if (kind.titles.isEmpty()) request(kind, titleGeneration, true);
+    }
+
+    private boolean current(long request, String q) {
+        return request == titleGeneration && q.equals(query.trim()) && !isDestroyed() && !isFinishing();
+    }
+
+    private void markAnime(List<Catalog.Title> values) {
+        for (Catalog.Title title : values) title.anime = anime.contains(title.id);
+    }
+
+    private void request(CatalogSearchPage.Results kind, long request, boolean retry) {
+        if (!current(request, kind.query) || !kind.begin(retry)) return;
+        int offset = kind.offset;
+        lane.execute(() -> {
+            CatalogSearchPage page = Catalog.searchPage(kind.type, kind.query, offset);
+            runOnUiThread(() -> {
+                if (!current(request, kind.query) || offset != kind.offset) return;
+                markAnime(page.titles);
+                kind.accept(page);
+                refreshTitleResults();
+                if (kind.titles.isEmpty()) request(kind, request, false);
+                if (focusResults && firstCard != null) {
+                    focusResults = false;
+                    if (!inside(getCurrentFocus(), results)) firstCard.requestFocus();
+                }
+            });
+        });
     }
 
     /** A spinner and a line while the catalog answers. */

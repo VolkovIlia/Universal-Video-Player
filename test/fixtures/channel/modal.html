@@ -1,0 +1,26 @@
+<!doctype html>
+<meta charset="utf-8"><title>Modal fixture</title>
+<header><button type="button" class="open-search-modal" aria-controls="find-dialog" onclick="document.getElementById('find-dialog').showModal()">Find videos</button></header>
+<nav><a href="/category/nature">Nature</a><a rel="tag" href="/topic/green">Green</a></nav>
+<main>
+  <div class="sort-options"><a href="/gallery?sort=new">New</a></div>
+  <div class="filter-dropdown-search"><input type="search" aria-label="Filter choices"></div>
+  <article class="cardVideo"><a class="cardVideo-top-link" href="/watch/fern"><img src="/images/fern.svg"></a>
+    <h2 class="video-title"><a href="/watch/fern">Fern grove</a></h2>
+    <a href="/channel/woods">Channel</a><a href="/category/hiking">Hiking</a></article>
+  <article class="video">
+    <div><a href="/category/hiking"><img src="/images/hiking.svg" alt="Hiking"></a></div>
+    <div><a class="cardVideo-top-link" href="/watch/water"><img src="/images/water.svg"><span>7:05</span></a></div>
+    <div class="tlwr"><a href="/watch/water">Waterfall walk</a></div>
+  </article>
+  <article><h2><a href="/album/woods">Woodland album</a></h2><span>8 videos</span></article>
+</main>
+<dialog id="find-dialog"><form class="search-form" action="/find"><input type="search" name="q" id="video-query" aria-label="Search videos"><button>Search</button></form></dialog>
+<script type="application/ld+json">
+{"@type":"ItemList","itemListElement":[
+ {"@type":"ListItem","item":{"@type":"VideoObject","name":"Fern grove","url":"/watch/fern"}},
+ {"@type":"ListItem","item":{"@type":"Person","name":"Not a card","url":"/person/extra"}},
+ {"@type":"ListItem","name":"No media","url":"/generic/not-media"},
+ {"@type":"ListItem","item":{"@type":"CollectionPage","name":"Woodland album","url":"/album/woods"}}
+]}
+</script>

@@ -39,25 +39,20 @@ warp/build.sh     # builds the WARP helper into jni/ with the NDK
 <tr><td><code>.github/workflows/</code></td><td>CI and release workflows</td></tr></table>
 
 <h2 id="signing">Signing</h2>
-<p>Android only installs an update when it is signed with the same key as the installed app, so the release key is permanent. To use one key locally and on GitHub:</p>
-<pre><code># encode the key once
-base64 -i release.jks | pbcopy        # macOS; on Linux: base64 -w0 release.jks
-# then add two repository secrets (Settings, Secrets and variables, Actions):
-#   KEYSTORE_B64   the base64 text
-#   KEYSTORE_PASS  the contents of release.pass</code></pre>
+<p>Android only installs an update when it is signed with the same key as the installed app. Keep the key and password private. Set <code>KEYSTORE_B64</code> (the base64-encoded keystore) and <code>KEYSTORE_PASS</code> in the <code>fork-release</code> environment, restricted to <code>main</code>. Do not add them as repository-wide secrets.</p>
 <div class="note">Never commit <code>release.jks</code> or <code>release.pass</code>. <code>.gitignore</code> already excludes them; back them up somewhere private.</div>
 
 <h2 id="ci">GitHub Actions</h2>
 <p>Actions runs your commands on a GitHub-hosted Linux machine that already has the Android SDK and Java. Because the build is only shell commands, nothing else is needed.</p>
 <ul>
-<li><b>Build</b> (<code>.github/workflows/build.yml</code>): on every push and pull request it builds the WARP helper and both APKs and uploads them as a downloadable artifact. Without the signing secrets (forks, pull requests) it uses a throw-away key, which is fine for checking that the code builds.</li>
-<li><b>Release</b> (<code>.github/workflows/release.yml</code>): see below. It refuses to run without the signing secrets.</li>
+<li><b>Build</b> (<code>.github/workflows/build.yml</code>): a disposable signing key is used for build checks. Those APKs are not updates for a release installation.</li>
+<li><b>Release</b> (<code>.github/workflows/sync-upstream.yml</code>): verifies the candidate before its separate signing and publishing jobs. Missing signing secrets stop the release.</li>
 </ul>
 
 <h2 id="release">Publish a release</h2>
-<pre><code>git tag v2.12.0
-git push origin v2.12.0</code></pre>
-<p>The workflow takes the version from the tag (<code>v2.12.0</code> becomes version name <code>2.12.0</code> and version code <code>21200</code>, so codes always rise with the tag), builds and signs both APKs, writes <code>SHA256SUMS.txt</code> and creates the GitHub release with that version's section of <code>CHANGELOG.md</code> as its notes, so write it before you tag. Build releases only this way, so the version codes stay in order.</p>
+<p>Set the public repository variables <code>FORK_BASELINE_CODE</code> (the largest Android version code already distributed) and <code>FORK_SIGNER_SHA256</code> (the SHA-256 fingerprint of the public certificate). Merge the changes into <code>main</code>, then run:</p>
+<pre><code>gh workflow run sync-upstream.yml --repo VolkovIlia/Universal-Video-Player --ref main -f mode=publish-main</code></pre>
+<p>The workflow chooses the next installable version and publishes a <code>fork-vX.Y.Z</code> release with both signed APKs and <code>SHA256SUMS.txt</code>. Use <code>AnantPlay-TV-vX.Y.Z.apk</code> for Android TV and <code>AnantPlay-Android-vX.Y.Z.apk</code> for phones. Do not push a release tag by hand.</p>
 
 <h2 id="emulator">Emulator testing</h2>
 <p><code>TEST_EXPORT=1 ./build.sh</code> builds <code>AnantPlay-TV-test.apk</code> and <code>AnantPlay-Android-test.apk</code>. They export the browser and IPTV screens so you can open a test page from the command line, and the TV one also answers the Home key (an emulator image without a launcher shows a black screen otherwise).</p>
@@ -66,5 +61,5 @@ git push origin v2.12.0</code></pre>
 </article>
 </div></main>
 <footer>MIT licensed. AnantPlay does not host or distribute any media and is not affiliated with Cloudflare, Stremio, OpenSubtitles, the maintainers of any source, or any streaming site.<br>
-<a href="https://github.com/AnantPlay/android">Source</a> · <a href="https://github.com/AnantPlay/android/releases/latest">Releases</a> · <a href="https://github.com/AnantPlay/android/blob/main/THIRD_PARTY.md">Third-party notices</a></footer>
+<a href="https://github.com/VolkovIlia/Universal-Video-Player">Source</a> · <a href="https://github.com/VolkovIlia/Universal-Video-Player/releases/latest">Releases</a> · <a href="https://github.com/VolkovIlia/Universal-Video-Player/blob/main/THIRD_PARTY.md">Third-party notices</a></footer>
 </body></html>

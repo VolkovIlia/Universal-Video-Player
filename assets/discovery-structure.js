@@ -1,0 +1,199 @@
+{
+const {classify, displayed, textOf, cleanLabel, locator, resolve, walk, readOptions,
+    primaryLink, permittedCardLink, accessBarrier} = window.UVDiscoveryCore;
+const nextText = /^(?:next(?:\s+page)?|следующая(?:\s+страница)?|далее|вперёд|[>»→]+)(?:\s*[>»→]+)?$/i;
+const moreText = /^(?:load more|show more|показать ещё|загрузить ещё)$/i;
+const urlFor = element => {
+    const href = element.getAttribute('href')?.trim();
+    return href && !href.startsWith('#') ? resolve(element.href) : null;
+};
+const labelFor = element => {
+    const label = element.labels && element.labels[0];
+    return cleanLabel(textOf(label || element, 80) || element.name || '');
+};
+const keyFor = (url, target, value) => url || JSON.stringify([target.candidates[0], value]);
+const operation = (kind, el, label, url = null, interaction = 'CLICK', value = null) => {
+    const target = locator(el, url);
+    if (!target || !label) return null;
+    return {kind, locator: target, url, interaction, label, value, timeoutMs: 10000};
+};
+const addControl = (ops, kind, el, url) => {
+    const label = labelFor(el);
+    if (el.tagName === 'SELECT') {
+        for (const option of el.options) {
+            if (option.disabled || option.parentElement.disabled) continue;
+            const name = cleanLabel(option.label) || option.value;
+            const text = `${label} · ${name}${option.selected ? '  ✓' : ''}`.slice(0, 120);
+            if (name) ops.push(operation(kind, el, text, null, 'SELECT', option.value));
+        }
+        return;
+    }
+    if (/^(back|close|назад|закрыть)$/i.test(label)) return;
+    const interaction = el.type === 'checkbox' || el.type === 'radio' ? 'TOGGLE' :
+        el.type === 'range' ? 'SELECT' : 'CLICK';
+    ops.push(operation(kind, el, label, url, interaction));
+};
+const searchRank = el => (el.type === 'search' ? 3 : 0) +
+    (el.getAttribute('role') === 'searchbox' ? 3 : 0) +
+    (el.closest('[role=search],.search-form') ? 3 : 0) + (/^(q|query|search|s)$/i.test(el.name) ? 2 : 0);
+const searchOpener = input => {
+    const modal = input.closest('dialog,[role=dialog],.search-modal');
+    if (!modal) return null;
+    const target = (modal.id || '').trim();
+    const openers = document.querySelectorAll('button[aria-controls],[role=button][aria-controls],.open-search-modal');
+    const modals = document.querySelectorAll('dialog .search-form,[role=dialog] .search-form,.search-modal .search-form');
+    for (const el of openers) {
+        if (!displayed(el) || modal.contains(el) || (el.form && el.type === 'submit')) continue;
+        if ((target && el.getAttribute('aria-controls') === target) ||
+            (modals.length === 1 && el.matches('.open-search-modal'))) return locator(el, null);
+    }
+    return null;
+};
+const dynamicSearch = () => {
+    const triggers = document.querySelectorAll('button[aria-controls],.open-search-modal');
+    for (const trigger of triggers) {
+        const name = textOf(trigger, 80);
+        if (!displayed(trigger) || trigger.form && trigger.type === 'submit' ||
+            !trigger.matches('.open-search-modal') && !/search|поиск/i.test(name)) continue;
+        const id = trigger.getAttribute('aria-controls');
+        const root = id ? `#${CSS.escape(id)}` : 'dialog[open]';
+        const selector = `${root} input[type=search],${root} input[role=searchbox],${root} .search-form input[name=q]`;
+        return {id: 'search:primary', kind: 'SEARCH', locator: {candidates: [{selector}]},
+            opener: locator(trigger, null), interaction: 'TYPE_AND_SUBMIT', url: null,
+            timeoutMs: 90000, label: name || 'Поиск'};
+    }
+    return null;
+};
+const buildSearch = inputs => {
+    let input = null;
+    let opener = null;
+    let rank = -1;
+    for (const el of inputs) {
+        const visible = displayed(el);
+        const trigger = visible ? null : searchOpener(el);
+        if (!visible && !trigger) continue;
+        const score = searchRank(el) + (visible ? 100 : 0);
+        if (score <= rank) continue;
+        rank = score;
+        input = el;
+        opener = trigger;
+    }
+    if (!input) return dynamicSearch();
+    const label = (input.placeholder || input.getAttribute('aria-label') || 'Поиск').slice(0, 80);
+    const search = operation('SEARCH', input, label, null, 'TYPE_AND_SUBMIT');
+    return search && Object.assign(search, {id: 'search:primary', timeoutMs: 90000, opener});
+};
+const pageNumber = raw => {
+    const url = new URL(raw, location.href);
+    return Number(url.searchParams.get('page') || url.searchParams.get('p') ||
+        (/\/page\/?(\d+)(?:\/|$)/i.exec(url.pathname) || [])[1]) || 0;
+};
+const paginationRank = (el, url, currentPage) => {
+    const rel = (el.getAttribute('rel') || '').toLowerCase().split(/\s+/);
+    if (rel.includes('prev') || el.getAttribute('aria-current') === 'page') return null;
+    if (url && new URL(url).origin !== location.origin) return null;
+    if (rel.includes('next')) return [0, 'CLICK'];
+    const label = textOf(el, 80);
+    if (nextText.test(label)) return [1, 'CLICK'];
+    if (moreText.test(label)) return [2, 'CLICK'];
+    if (el.matches('[data-sentinel],[data-infinite],[data-load-more]')) return [1e9, 'SCROLL'];
+    const page = url ? pageNumber(url) || (/^\d+$/.test(label) ? Number(label) : 0) : 0;
+    return page > currentPage ? [10 + page, 'CLICK'] : null;
+};
+const buildPagination = (elements, root) => {
+    const active = root.querySelector('[aria-current=page]');
+    const currentPage = Number(textOf(active, 12)) || pageNumber(location.href) || 1;
+    const documentUrl = location.href.split('#', 1)[0];
+    let result = null;
+    let rank = Infinity;
+    for (const el of elements) {
+        const url = urlFor(el);
+        const candidate = paginationRank(el, url, currentPage);
+        if (!candidate || candidate[0] >= rank) continue;
+        const label = textOf(el, 80) || (candidate[1] === 'SCROLL' ? 'Бесконечная лента' : 'Следующая страница');
+        const onPage = url?.split('#', 1)[0] === documentUrl;
+        const target = el.tagName !== 'LINK' && (onPage || el.onclick) ? null : url;
+        const next = operation('PAGINATION', el, label, target, candidate[1]);
+        if (!next) continue;
+        result = next;
+        rank = candidate[0];
+    }
+    return result && Object.assign(result, {id: 'pagination:next', timeoutMs: 90000});
+};
+const selectOperations = (operations, seen) => {
+    const result = [];
+    const counts = new Map();
+    for (const op of operations) {
+        if (!op) continue;
+        const key = keyFor(op.url, op.locator, op.value);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        let hash = 0;
+        for (let i = 0; i < key.length; i++) hash = (Math.imul(hash, 31) + key.charCodeAt(i)) | 0;
+        const id = `${op.kind.toLowerCase()}:${(hash >>> 0).toString(36)}`;
+        const occurrence = (counts.get(id) || 0) + 1;
+        counts.set(id, occurrence);
+        op.id = occurrence === 1 ? id : `${id}:${occurrence}`;
+        result.push(op);
+        if (result.length >= 200) break;
+    }
+    return result;
+};
+const probeOperation = el => {
+    const result = operation('PAGINATION', el, 'Бесконечная лента', null, 'SCROLL', 'probe');
+    return result && Object.assign(result, {id: 'pagination:probe'});
+};
+const scrollProbe = root => {
+    // Scrolling straight to the footer may skip an intersection sentinel above it.
+    const trigger = root.querySelector('.home-feed-videos-wrapper #scrollTrigger');
+    if (trigger && displayed(trigger)) return probeOperation(trigger);
+    const feed = root.querySelector('[role=feed],[data-results],.results,.feed');
+    if (!feed || !displayed(feed)) return null;
+    const container = feed.closest('[data-scroll-container]') || feed;
+    if (container.scrollHeight <= container.clientHeight &&
+        document.documentElement.scrollHeight <= innerHeight) return null;
+    let card = feed.lastElementChild;
+    for (let count = 0; card && count < 10; count++, card = card.previousElementSibling) {
+        const link = primaryLink(card, null);
+        const ownLink = card.matches('a[href]') ? card : link;
+        const type = ownLink && classify(ownLink, {card});
+        if (!ownLink || !permittedCardLink(ownLink, type)) continue;
+        return probeOperation(card);
+    }
+    return null;
+};
+const scanStructure = raw => {
+    const unavailable = accessBarrier();
+    if (unavailable) return {url: location.href, unavailable, categories: [], tags: [], filters: [], errors: []};
+    const options = readOptions(raw);
+    const collected = {CATEGORY: [], TAG: [], FILTER: [], SORT: [], SEARCH: [], PAGINATION: []};
+    const seenElements = new Set();
+    const visit = el => {
+        if (!el.matches('a,link,button,[role=button],input,textarea,select,[data-category],' +
+            '[data-sentinel],[data-infinite],[data-load-more]') || seenElements.has(el)) return;
+        seenElements.add(el);
+        const result = classify(el);
+        if (!result || !collected[result.kind] ||
+            (result.kind !== 'SEARCH' && el.tagName !== 'LINK' && !displayed(el))) return;
+        const bucket = collected[result.kind];
+        if (result.kind === 'SEARCH' || result.kind === 'PAGINATION') bucket.push(el);
+        else if (result.kind === 'FILTER' || result.kind === 'SORT') addControl(bucket, result.kind, el, urlFor(el));
+        else bucket.push(operation(result.kind, el, labelFor(el), urlFor(el)));
+    };
+    const root = raw?.root || document.body;
+    root.querySelectorAll('input,textarea,select,nav[aria-label] a[href],a[rel~=tag i],' +
+        '[data-category],[data-sentinel],[data-infinite],[data-load-more]').forEach(visit);
+    (raw?.root || document).querySelectorAll('link[rel~=next i],a[rel~=next i],[aria-label*=pagination i] a,' +
+        '[class*=pagination i] a,a[href*="?page="],a[href*="&page="],a[href*="/page"]').forEach(visit);
+    const stats = walk(root, options, visit);
+    const search = buildSearch(collected.SEARCH);
+    const pagination = buildPagination(collected.PAGINATION, root) || (raw?.probe === true ? scrollProbe(root) : null);
+    const seen = new Set(pagination?.url ? [pagination.url] : []);
+    const filters = selectOperations(collected.SORT.concat(collected.FILTER), seen);
+    const tags = selectOperations(collected.TAG, seen);
+    const categories = selectOperations(collected.CATEGORY, seen);
+    return {url: location.href, search, pagination, filters, tags, categories, errors: [],
+        stats: {elementsVisited: stats.visited, truncated: stats.truncated, elapsedMs: stats.elapsedMs}};
+};
+window.UVDiscovery.scanStructure = scanStructure;
+}

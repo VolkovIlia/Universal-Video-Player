@@ -1,83 +1,184 @@
-name: Release
+name: Fork APK release
 
-# Push a tag such as v2.12.0 and this builds both APKs, signs them with the project key and publishes a release.
 on:
-  push:
-    tags: ["v*"]
+  workflow_call:
+    inputs:
+      base:
+        type: string
+        required: true
+      candidate:
+        type: string
+        required: true
+      version:
+        type: string
+        required: true
+      code:
+        type: string
+        required: true
+      bundle_sha:
+        type: string
+        required: true
+      prepared_artifact:
+        type: string
+        required: true
+    secrets:
+      KEYSTORE_B64:
+        required: true
+      KEYSTORE_PASS:
+        required: true
 
 permissions:
-  contents: write
+  contents: read
+
+env:
+  EXPECTED_BASE: ${{ inputs.base }}
+  EXPECTED_CANDIDATE: ${{ inputs.candidate }}
+  EXPECTED_BUNDLE_SHA: ${{ inputs.bundle_sha }}
+  VERSION_NAME: ${{ inputs.version }}
+  VERSION_CODE: ${{ inputs.code }}
+  BUILD_TOOLS_VERSION: 35.0.0
 
 jobs:
-  release:
+  build:
+    if: github.repository == 'VolkovIlia/Universal-Video-Player' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    outputs:
+      artifact_name: fork-unsigned-${{ github.run_id }}-${{ github.run_attempt }}
+      build_sha: ${{ steps.verify.outputs.build_sha }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.base }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ inputs.prepared_artifact }}
+          path: ${{ runner.temp }}/fork-prepared
+
+      - name: Materialize the exact candidate
+        run: sh scripts/fork-release-artifacts.sh checkout "$RUNNER_TEMP/fork-prepared" "$RUNNER_TEMP/fork-tree"
 
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: "17"
+          java-version: '17'
 
       - uses: actions/setup-go@v5
         with:
-          go-version-file: warp/go.mod
-          cache-dependency-path: warp/go.sum
+          go-version-file: ${{ runner.temp }}/fork-tree/warp/go.mod
+          cache-dependency-path: ${{ runner.temp }}/fork-tree/warp/go.sum
 
       - name: Android SDK
         run: |
           SDKM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
-          yes | "$SDKM" --licenses > /dev/null || true
-          "$SDKM" "platforms;android-34" "build-tools;35.0.0" > /dev/null
+          yes | "$SDKM" --licenses >/dev/null || true
+          "$SDKM" 'platforms;android-34' 'build-tools;35.0.0'
 
-      - name: Build the WARP helper
-        run: warp/build.sh
+      - name: Build unsigned candidates
+        working-directory: ${{ runner.temp }}/fork-tree
+        env:
+          UNSIGNED_RELEASE: '1'
+        run: |
+          warp/build.sh
+          ./build.sh
 
-      # A release is never signed with a throw-away key: stop if the secrets are missing
-      - name: Signing key
+      - id: verify
+        name: Verify the build and record its files
+        working-directory: ${{ runner.temp }}/fork-tree
+        run: |
+          sha256sum "build/unsigned/AnantPlay-Android-v$VERSION_NAME.apk" "build/unsigned/AnantPlay-TV-v$VERSION_NAME.apk" > "$RUNNER_TEMP/unsigned-before.sha256"
+          sh scripts/fork-release-check.sh
+          sha256sum -c "$RUNNER_TEMP/unsigned-before.sha256"
+          test "$(git rev-parse HEAD)" = "$EXPECTED_CANDIDATE"
+          git diff --quiet
+          build_sha=$(sh scripts/fork-release-artifacts.sh stage "$RUNNER_TEMP/fork-prepared" "$RUNNER_TEMP/fork-unsigned")
+          printf 'build_sha=%s\n' "$build_sha" >> "$GITHUB_OUTPUT"
+
+      - id: unsigned
+        uses: actions/upload-artifact@v4
+        with:
+          name: fork-unsigned-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/fork-unsigned/
+          if-no-files-found: error
+          retention-days: 10
+
+  sign:
+    needs: build
+    runs-on: ubuntu-latest
+    environment: fork-release
+    outputs:
+      artifact_name: fork-signed-${{ github.run_id }}-${{ github.run_attempt }}
+      signed_sha: ${{ steps.sign.outputs.signed_sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.base }}
+          persist-credentials: false
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ needs.build.outputs.artifact_name }}
+          path: ${{ runner.temp }}/fork-unsigned
+
+      - name: Android signing tools
+        run: |
+          SDKM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKM" --licenses >/dev/null || true
+          "$SDKM" 'build-tools;35.0.0'
+
+      - id: sign
+        name: Sign and validate both APKs against the public certificate
         env:
           KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
           KEYSTORE_PASS: ${{ secrets.KEYSTORE_PASS }}
+          FORK_SIGNER_SHA256: ${{ vars.FORK_SIGNER_SHA256 }}
+          EXPECTED_BUILD_SHA: ${{ needs.build.outputs.build_sha }}
         run: |
-          [ -n "$KEYSTORE_B64" ] && [ -n "$KEYSTORE_PASS" ] || { echo "::error::KEYSTORE_B64 / KEYSTORE_PASS secrets are not set"; exit 1; }
-          echo "$KEYSTORE_B64" | base64 -d > release.jks
-          printf %s "$KEYSTORE_PASS" > release.pass
+          signed_sha=$(sh scripts/fork-release-artifacts.sh sign "$RUNNER_TEMP/fork-unsigned" "$RUNNER_TEMP/fork-signed")
+          printf 'signed_sha=%s\n' "$signed_sha" >> "$GITHUB_OUTPUT"
 
-      # v2.12.0 -> versionName 2.12.0, versionCode 21200 (always rises with the tag)
-      - name: Version from the tag
-        run: |
-          V="${GITHUB_REF_NAME#v}"
-          IFS=. read -r MA MI PA <<< "$V"
-          PA="${PA%%[^0-9]*}"
-          echo "VERSION_NAME=$V" >> "$GITHUB_ENV"
-          echo "VERSION_CODE=$((MA * 10000 + MI * 100 + ${PA:-0}))" >> "$GITHUB_ENV"
+      - id: signed
+        uses: actions/upload-artifact@v4
+        with:
+          name: fork-signed-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/fork-signed/
+          if-no-files-found: error
+          retention-days: 10
 
-      # The version's section of CHANGELOG.md becomes the release notes
-      - name: Release notes
-        run: |
-          awk -v v="$VERSION_NAME" '/^## /{p = ($2 == v); next} p' CHANGELOG.md > notes.md
-          [ -s notes.md ] || echo "AnantPlay $VERSION_NAME" > notes.md
+  publish:
+    if: github.repository == 'VolkovIlia/Universal-Video-Player' && github.ref == 'refs/heads/main'
+    needs: [build, sign]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.base }}
+          fetch-depth: 0
+          persist-credentials: false
 
-      - name: Build
-        run: ./build.sh
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ inputs.prepared_artifact }}
+          path: ${{ runner.temp }}/fork-prepared
 
-      # Fixed names too, so https://github.com/AnantPlay/android/releases/latest/download/AnantPlay-TV.apk is always the newest
-      # (Fire TV Downloader codes and links point there). The in-app updater only picks the versioned "-TV-" / "-Android-" files.
-      - name: Latest copies
-        run: |
-          cp "AnantPlay-TV-v$VERSION_NAME.apk" AnantPlay-TV.apk
-          cp "AnantPlay-Android-v$VERSION_NAME.apk" AnantPlay-Android.apk
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ needs.sign.outputs.artifact_name }}
+          path: ${{ runner.temp }}/fork-signed
 
-      - name: Checksums and signer
-        run: |
-          sha256sum AnantPlay-*.apk | tee SHA256SUMS.txt
-          for f in AnantPlay-*.apk; do
-            "$ANDROID_HOME"/build-tools/35.0.0/apksigner verify --print-certs "$f" | grep -E "Signer #1 certificate SHA-256"
-          done
-
-      - name: Publish
+      - name: Publish only the verified tag and signed bytes
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          gh release create "$GITHUB_REF_NAME" AnantPlay-*.apk SHA256SUMS.txt \
-            --title "AnantPlay $VERSION_NAME" --notes-file notes.md
+          FORK_SIGNER_SHA256: ${{ vars.FORK_SIGNER_SHA256 }}
+          EXPECTED_BUILD_SHA: ${{ needs.build.outputs.build_sha }}
+          EXPECTED_SIGNED_SHA: ${{ needs.sign.outputs.signed_sha }}
+        run: sh scripts/fork-release-publish.sh "$RUNNER_TEMP/fork-prepared" "$RUNNER_TEMP/fork-signed"
