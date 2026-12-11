@@ -75,6 +75,17 @@ final class Catalog {
         return text == null ? null : parseList(text, type);
     }
 
+    static CatalogSearchPage searchPage(String type, String query, int skip) {
+        String path = CatalogSearchPage.path(type, query, skip);
+        String endpoint = App.app.getString(R.string.qa_endpoint);
+        if (endpoint.isEmpty()) return CatalogSearchPage.parse(get(path, false), type);
+        try {
+            java.net.HttpURLConnection connection = Warp.connect(endpoint + path, java.net.Proxy.NO_PROXY, 3000, 3000);
+            try { return CatalogSearchPage.parse(Sites.readAll(connection.getInputStream()), type); }
+            finally { connection.disconnect(); }
+        } catch (IOException error) { return CatalogSearchPage.parse(null, type); }
+    }
+
     static String path(String type, String extra) {
         return "/catalog/" + type + "/top" + (extra.isEmpty() ? "" : "/" + extra) + ".json";
     }
@@ -167,6 +178,7 @@ final class Catalog {
 
     /** IMDb ids of the anime Kitsu finds for a search, empty when it can't be reached. Call off the main thread. */
     static java.util.Set<String> animeIds(String query) {
+        if (!App.app.getString(R.string.qa_endpoint).isEmpty()) return java.util.Collections.emptySet();
         java.util.Set<String> ids = new java.util.HashSet<>();
         try {
             // only labels depend on it: never hold the results up for long
