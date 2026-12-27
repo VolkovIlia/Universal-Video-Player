@@ -5,13 +5,20 @@ Only the current version is kept here: each `vX.Y.Z` tag publishes the TV and An
 ## 2.36.0
 
 ### ✨ New
+- **18+ content switch in Settings**: Your data → 18+ content hides adult history, channels, sites, sources, the 18+ tab and adult search results; showing it asks once. Hold OK on a channel card to mark or unmark it 18+, or remove it from Channels.
+- **Channel videos in You watched**: a video watched from a site channel is kept with its poster and time left, and the card reopens the channel straight on that video, resuming where it was left. Adult entries are hidden while 18+ is off.
+- **The channel screen uses the app's own design**: the side rail and tabs, header with Reset and Open site, search box, Categories/Filters/Tags chips, a Catalogs row above a poster grid of videos, and the app's spinner, empty and error states.
 - **Film series in the 18+ tab**: a row of its own under Movies, with more than 20 collections, from vintage classics to today's. Search finds them too while 18+ is shown.
 - **More film series on Movies**: a Dark & Twisted section (Sin City, erotic thrillers, femme fatales, Dracula and more). American Pie moved to the 18+ tab.
 
 ### 🔧 Changed
+- **Channel pages open as light phone pages**: sites that serve a separate TV or desktop layout (Pornhub's script-only shelves, sxyprn's heavy desktop wall) now give the channel the same linked mobile pages on the projector, so every card is a real link and pages load faster.
+- **A site that moved to another address is followed** (`sex-studentki.gifts` → `x.sex-studentki.team`), and search boxes or labels drawn after the page finishes loading are picked up a few seconds later.
 - **Movies and TV** open on the services at the top, so Studios and Film series are in view instead of scrolled away.
 
 ### 🐛 Fixed
+- **Channel cards no longer show duplicate entries or tooltip junk**: a card's own title beats comma-list aria labels and bitrate/duration tooltips, long titles end where hashtags begin, and internal lines of one card are no longer mistaken for a grid.
+- **Hidden search fields on phones and TVs**: a search field behind an icon or modal is opened first, including fields revealed by scripts only after load.
 - **Search froze for seconds after Enter**: sites, channels and film series are now looked up in the background, and the remote stays on the card you moved to while more results come in.
 - **A slow TV no longer drops a video back to the feed after a failed start.** The player keeps retrying the stream, then the channel asks the page for a fresh signed URL up to four times before showing an error. A stream that ends before its first frame is treated the same way.
 - **Pornhub and similar pages keep every direct quality.** Their one-URL-per-quality lists are handed to the player, so Quality offers 1080p, 720p, 480p and 240p and switches in place without reopening the page.

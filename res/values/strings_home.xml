@@ -134,6 +134,14 @@
     <string name="home_mature_taps_left">%1$d more taps</string>
     <string name="home_mature_perm_on">18+ permanently on</string>
     <string name="home_mature_perm_off">18+ permanently off</string>
+    <string name="home_adult_heading">18+ content</string>
+    <string name="home_adult_help">Hide adult history, channels, sites and sources</string>
+    <string name="home_adult_shown">Shown</string>
+    <string name="home_adult_hidden">Hidden</string>
+    <string name="home_adult_show_title">Show 18+ content?</string>
+    <string name="home_adult_show_msg">Adult sites, channels, history and the 18+ tab will appear in the app.</string>
+    <string name="home_adult_show">Show</string>
+    <string name="home_adult_hidden_toast">18+ content is hidden</string>
     <string name="home_mature_lock">Lock 18+</string>
     <string name="home_mature_none">Nothing 18+ added yet. Press Sources (top right) and add the Mature row of your index.</string>
     <string name="home_adult_iptv">Live channels</string>

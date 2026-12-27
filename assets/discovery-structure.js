@@ -1,6 +1,6 @@
 {
 const {classify, displayed, textOf, cleanLabel, locator, resolve, walk, readOptions,
-    primaryLink, permittedCardLink, accessBarrier} = window.UVDiscoveryCore;
+    primaryLink, permittedCardLink, accessBarrier, siteFooter} = window.UVDiscoveryCore;
 const nextText = /^(?:next(?:\s+page)?|следующая(?:\s+страница)?|далее|вперёд|[>»→]+)(?:\s*[>»→]+)?$/i;
 const moreText = /^(?:load more|show more|показать ещё|загрузить ещё)$/i;
 const urlFor = element => {
@@ -37,22 +37,65 @@ const searchRank = el => (el.type === 'search' ? 3 : 0) +
     (el.getAttribute('role') === 'searchbox' ? 3 : 0) +
     (el.closest('[role=search],.search-form') ? 3 : 0) + (/^(q|query|search|s)$/i.test(el.name) ? 2 : 0);
 const modalRoot = 'dialog,[role=dialog],.search-modal';
-const searchTriggers = 'button[aria-controls],[role=button][aria-controls],.open-search-modal';
+const searchTriggers = '[aria-controls],.open-search-modal';
 const searchInputs = 'input:not([type]),input[type=text i],input[type=search i],textarea';
+const searchWords = /search|поиск|найти|искать|find|suche/i;
 const usableOpener = el => displayed(el) && !el.closest(':disabled,[aria-disabled=true],[inert]') &&
     !(el.form && el.type === 'submit');
+// A visible icon-only button or a labelled button that looks like it opens the site's search.
+const searchyElement = el => {
+    if (!el || el.matches('input,textarea,select')) return false;
+    const own = [el.id || '', typeof el.className === 'string' ? el.className : '', el.getAttribute('aria-label') || '',
+        el.getAttribute('title') || '', el.getAttribute('data-action') || ''].join(' ');
+    if (searchWords.test(own)) return true;
+    const text = textOf(el, 80).trim();
+    if (/^(?:search|поиск|найти|искать|suche|find|open search|search videos?|поиск по сайту)$/i.test(text)) return true;
+    if (el.querySelector('[class*="search" i],[id*="search" i],[class*="magnif" i]')) return true;
+    const parent = el.parentElement;
+    return !!parent && searchWords.test([parent.id || '', typeof parent.className === 'string' ? parent.className : ''].join(' '));
+};
 const searchOpener = input => {
     const modal = input.closest(modalRoot);
-    if (!modal) return null;
-    const modals = document.querySelectorAll(`:is(${modalRoot}) .search-form`);
-    for (const el of document.querySelectorAll(searchTriggers)) {
-        if (!usableOpener(el) || modal.contains(el)) continue;
-        const target = el.getAttribute('aria-controls')?.trim();
-        if (target ? target === modal.id : modals.length === 1 && el.matches('.open-search-modal')) {
-            return locator(el, null);
+    const container = modal || input.closest('form,[class*="search" i],[id*="search" i]') || input.parentElement;
+    // 1. A declared trigger (aria-controls) or a recognizable open-search-modal button.
+    if (container) {
+        const modals = document.querySelectorAll(`:is(${modalRoot}) .search-form`);
+        for (const el of document.querySelectorAll(searchTriggers)) {
+            if (!usableOpener(el) || container.contains(el) || (modal && modal.contains(el))) continue;
+            const target = el.getAttribute('aria-controls')?.trim();
+            if (target) {
+                const node = document.getElementById(target);
+                if (!node || node.contains(el)) continue;
+                if (node.contains(input) || node === container || (modal && (node === modal || node.contains(modal)))) {
+                    return locator(el, null);
+                }
+            } else if (modal && el.matches('.open-search-modal') && modals.length === 1) {
+                return locator(el, null);
+            }
         }
     }
-    return null;
+    // 2. A field in view needs no opener.
+    if (displayed(input)) return null;
+    // 3. A hidden field (drawer, overlay, menu): find the visible control that opens it.
+    let best = null, bestScore = 0;
+    for (const el of document.querySelectorAll('button,a,[role=button],[tabindex],input[type=button],label')) {
+        if (el === input || el.contains(input) || !usableOpener(el)) continue;
+        if (el.matches('input,select,textarea') && el.type !== 'button') continue;
+        if (container && container.contains(el)) continue;
+        const form = el.closest('form');
+        if (form && form.contains(input)) continue;
+        if (!searchyElement(el)) continue;
+        let score = 1;
+        if (el.tagName === 'BUTTON' || el.getAttribute('role') === 'button') score += 1;
+        if (el.hasAttribute('aria-controls') || el.hasAttribute('aria-expanded') || el.hasAttribute('aria-haspopup')) score += 1;
+        const own = [el.id || '', typeof el.className === 'string' ? el.className : '', el.getAttribute('aria-label') || ''].join(' ');
+        if (/open|toggle|show|открыть/i.test(own)) score += 2;
+        if (searchWords.test(own) || searchWords.test(textOf(el, 80))) score += 1;
+        if (el.querySelector('[class*="search" i],[class*="magnif" i]')) score += 1;
+        if (el.matches('a[href]') && !/^(?:#|javascript:)/i.test(el.getAttribute('href') || '') && !el.hasAttribute('aria-controls')) score -= 2;
+        if (score > bestScore) { best = el; bestScore = score; }
+    }
+    return best && bestScore > 0 ? locator(best, null) : null;
 };
 const dynamicSearch = () => {
     for (const trigger of document.querySelectorAll(searchTriggers)) {
@@ -192,6 +235,7 @@ const scanStructure = raw => {
         const result = classify(el);
         if (!result || !collected[result.kind] ||
             (result.kind !== 'SEARCH' && el.tagName !== 'LINK' && !displayed(el))) return;
+        if (result.kind !== 'SEARCH' && result.kind !== 'PAGINATION' && siteFooter(el)) return;
         const bucket = collected[result.kind];
         if (result.kind === 'SEARCH' || result.kind === 'PAGINATION') bucket.push(el);
         else if (result.kind === 'FILTER' || result.kind === 'SORT') addControl(bucket, result.kind, el, urlFor(el));

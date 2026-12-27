@@ -1,0 +1,10 @@
+<resources>
+    <string name="home_adult_heading">Контент 18+</string>
+    <string name="home_adult_help">Скрыть историю, каналы, сайты и источники для взрослых</string>
+    <string name="home_adult_shown">Показан</string>
+    <string name="home_adult_hidden">Скрыт</string>
+    <string name="home_adult_show_title">Показать контент 18+?</string>
+    <string name="home_adult_show_msg">Взрослые сайты, каналы, история и вкладка 18+ появятся в приложении.</string>
+    <string name="home_adult_show">Показать</string>
+    <string name="home_adult_hidden_toast">Контент 18+ скрыт</string>
+</resources>

@@ -29,6 +29,7 @@ final class History {
 
     static final class Entry {
         String site, siteUrl, title, url, image, episode;
+        boolean channelItem;    // a channel video page (its own identity: site + page URL)
         long time;
         long pos, dur;          // where the native player left off (ms), and the video's length; 0 = from the start
         long posAt;             // when pos was saved: the newest one wins across sites
@@ -55,10 +56,15 @@ final class History {
                 Entry e = new Entry();
                 e.site = o.getString("site");
                 e.siteUrl = o.getString("siteUrl");
-                String title = o.getString("title").replaceAll("\\s*[(\\[]\\d{4}[)\\]]$", "");   // older versions kept "Verity (2026)"
-                String bare = EP_TEXT.matcher(title).replaceAll("").replaceAll("[\\s:,|–-]+$", "").trim();   // and "Show S1:E2", one per episode
-                e.title = bare.isEmpty() ? title : bare;
-                if (!seen.add(same(e.title))) continue;   // and one per site: the newest copy is the one kept
+                e.channelItem = o.optBoolean("channelItem");
+                if (e.channelItem) {
+                    e.title = o.getString("title");   // a channel video keeps its own title (different videos may share names)
+                } else {
+                    String title = o.getString("title").replaceAll("\\s*[(\\[]\\d{4}[)\\]]$", "");   // older versions kept "Verity (2026)"
+                    String bare = EP_TEXT.matcher(title).replaceAll("").replaceAll("[\\s:,|–-]+$", "").trim();   // and "Show S1:E2", one per episode
+                    e.title = bare.isEmpty() ? title : bare;
+                    if (!seen.add(same(e.title))) continue;   // and one per site: the newest copy is the one kept
+                }
                 e.url = o.getString("url");
                 e.image = o.optString("image");
                 e.episode = o.optString("episode");
@@ -85,6 +91,7 @@ final class History {
         try {
             for (Entry e : list.subList(0, Math.min(MAX, list.size())))
                 a.put(new JSONObject().put("site", e.site).put("siteUrl", e.siteUrl).put("title", e.title).put("url", e.url)
+                    .put("channelItem", e.channelItem)
                     .put("image", e.image).put("episode", e.episode).put("time", e.time)
                     .put("pos", e.pos).put("dur", e.dur).put("posEp", e.posEpisode).put("posAt", e.posAt).put("done", e.done)
                     .put("id", e.id).put("type", e.type).put("tmdb", e.tmdb).put("anime", e.anime)
@@ -110,7 +117,7 @@ final class History {
     /** The entry for a page title on a site (any site when null), null if there is none. */
     static Entry find(List<Entry> list, String site, String title) {
         String key = same(title);
-        for (Entry x : list) if ((site == null || x.site.equals(site)) && same(x.title).equals(key)) return x;
+        for (Entry x : list) if (!x.channelItem && (site == null || x.site.equals(site)) && same(x.title).equals(key)) return x;
         return null;
     }
 
@@ -137,7 +144,7 @@ final class History {
         } else {
             // Fold every copy into this one: other sites, and "Verity" next to "Verity (2026)" from older versions
             String key = same(title);
-            list.removeIf(x -> same(x.title).equals(key));
+            list.removeIf(x -> !x.channelItem && same(x.title).equals(key));
         }
         e.site = site;
         e.title = title;   // the clean name, also for an entry an older version saved as "Verity (2026)"
@@ -159,10 +166,42 @@ final class History {
         save(list);
     }
 
+    /** Parser-selected video, regardless of its path or title. Never identify it by the temporary media URL. */
+    static Entry channel(List<Entry> list, String name, String sourceUrl, String pageUrl, String title, String image) {
+        String source = SiteAddress.normalize(sourceUrl), page = SiteAddress.channelPage(source, pageUrl);
+        if (source == null || page == null) return null;
+        Entry e = null;
+        for (Entry saved : list) {
+            if (saved.channelItem && saved.siteUrl.equals(source) && saved.url.equals(page)) { e = saved; break; }
+        }
+        if (e == null) e = new Entry();
+        e.channelItem = true;
+        e.site = name == null || name.trim().isEmpty() ? java.net.URI.create(source).getHost() : name.trim();
+        e.siteUrl = source;
+        e.url = page;
+        e.title = title == null || title.trim().isEmpty() ? e.site : title.trim();
+        e.episode = episode(page, e.title);
+        String poster = SiteAddress.normalize(image);
+        if (poster != null) e.image = poster;
+        else if (e.image == null) e.image = "";
+        return e;
+    }
+
+    static void updateChannel(List<Entry> list, Entry e, long pos, long dur) {
+        remove(list, e);
+        // A two-minute credits window makes even the beginning of short clips count as finished.
+        e.done = dur > 0 && pos >= dur - Math.min(120000, dur / 20);
+        e.pos = e.done || pos < Math.min(10000, dur / 20) ? 0 : pos;
+        e.dur = dur;
+        e.posEpisode = e.episode;
+        e.time = e.posAt = System.currentTimeMillis();
+        list.add(0, e);
+    }
+
     /** The catalog's title found for a card that had none (looked up by its name): kept, so it is looked up once. */
     static void link(Entry card, String id, String type, String tmdb, boolean anime) {
         List<Entry> list = list();
-        for (Entry e : list) if (same(e.title).equals(same(card.title))) { e.id = id; e.type = type; e.tmdb = tmdb == null ? "" : tmdb; e.anime = anime; }
+        for (Entry e : list) if (!e.channelItem && same(e.title).equals(same(card.title))) { e.id = id; e.type = type; e.tmdb = tmdb == null ? "" : tmdb; e.anime = anime; }
         save(list);
     }
 
@@ -170,6 +209,7 @@ final class History {
     static Entry of(String id, String name) {
         Entry byName = null;
         for (Entry e : list()) {
+            if (e.channelItem) continue;
             if (id != null && !id.isEmpty() && id.equals(e.id)) return e;
             if (byName == null && e.id.isEmpty() && name != null && !name.isEmpty() && same(e.title).equals(same(name))) byName = e;   // never another title's card of the same name
         }
@@ -178,7 +218,7 @@ final class History {
 
     /** The card of a page's title: by the catalog's id, else by the name in the page's title; null when there is none. */
     static Entry card(List<Entry> list, String site, String rawTitle, String id) {
-        for (Entry e : list) if (id != null && !id.isEmpty() && id.equals(e.id)) return e;
+        for (Entry e : list) if (!e.channelItem && id != null && !id.isEmpty() && id.equals(e.id)) return e;
         String title = site == null || rawTitle == null ? "" : titleOf(rawTitle, site);
         return title.isEmpty() ? null : find(list, null, title);
     }
@@ -218,7 +258,7 @@ final class History {
         if (key.isEmpty()) return 0;
         Entry best = null;
         for (Entry e : list())
-            if (e.posAt > 0 && e.posEpisode.equals(ep) && same(e.title).equals(key) && (best == null || e.posAt > best.posAt)) best = e;
+            if (!e.channelItem && e.posAt > 0 && e.posEpisode.equals(ep) && same(e.title).equals(key) && (best == null || e.posAt > best.posAt)) best = e;
         return best == null ? 0 : best.pos;
     }
 
@@ -229,7 +269,7 @@ final class History {
     static int[] resume(List<Entry> list, String title, List<int[]> episodes) {
         String key = same(title);
         for (Entry e : list) {
-            if (e.episode == null || !same(e.title).equals(key)) continue;
+            if (e.channelItem || e.episode == null || !same(e.title).equals(key)) continue;
             Matcher m = SEASON_EP.matcher(e.episode);
             if (!m.find()) continue;
             int season = m.group(1) == null ? 0 : Integer.parseInt(m.group(1)), number = Integer.parseInt(m.group(2));
@@ -254,8 +294,14 @@ final class History {
 
     static void remove(Entry e) {
         List<Entry> list = list();
-        list.removeIf(x -> x.site.equals(e.site) && x.title.equals(e.title));
+        remove(list, e);
         save(list);
+    }
+
+    static void remove(List<Entry> list, Entry e) {
+        list.removeIf(x -> x.channelItem == e.channelItem && (e.channelItem
+            ? x.siteUrl.equals(e.siteUrl) && x.url.equals(e.url)
+            : x.site.equals(e.site) && x.title.equals(e.title)));
     }
 
     /** "Watch Breaking Bad Online Free | SiteName" -> "Breaking Bad" */

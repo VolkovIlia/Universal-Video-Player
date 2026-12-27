@@ -1,139 +1,138 @@
 package me.champdev.weblock;
 
-import android.app.Activity;
-import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
-import android.graphics.drawable.StateListDrawable;
 import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.View;
+import android.widget.AbsListView;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
 import java.util.List;
+import java.util.Locale;
 
-/** Poster card for one channel item; isolated from the grid so ChannelScreen stays small. */
+/** Native AnantPlay video and catalog tiles: a 16:9 cover with the name on a dark fade at the bottom. */
 final class ChannelCards {
     private ChannelCards() { }
 
-    static final class Cell extends LinearLayout {
-        private final FrameLayout art;
-        private final ImageView image;
-        private final TextView letter, title, tags;
-        private final int width;
-        private ChannelData.Item item;
-
-        Cell(Activity activity, int width, java.util.function.Consumer<ChannelData.Item> open,
-             java.util.function.Consumer<String> focus) {
-            super(activity);
-            this.width = width;
-            setOrientation(VERTICAL);
-            setClipChildren(false);
-            art = new FrameLayout(activity);
-            art.setClipToOutline(true);
-            image = new ImageView(activity);
-            image.setScaleType(ImageView.ScaleType.CENTER_CROP);
-            art.addView(image, new FrameLayout.LayoutParams(-1, -1));
-            letter = text(activity, "", App.tv ? 30 : 24, 0x55FFFFFF, true);
-            letter.setGravity(Gravity.CENTER);
-            art.addView(letter, new FrameLayout.LayoutParams(-1, -1));
-            addView(art, new LinearLayout.LayoutParams(-1, width * 9 / 16));
-            title = text(activity, "", App.tv ? 14 : 12, Home.TEXT, false);
-            title.setSingleLine(true);
-            title.setEllipsize(TextUtils.TruncateAt.END);
-            title.setPadding(dp(activity, 3), dp(activity, 6), dp(activity, 3), 0);
-            addView(title);
-            tags = text(activity, "", App.tv ? 12 : 10, Home.MUTED, false);
-            tags.setSingleLine(true);
-            tags.setEllipsize(TextUtils.TruncateAt.END);
-            tags.setPadding(dp(activity, 3), dp(activity, 2), dp(activity, 3), 0);
-            addView(tags);
-            focusable(activity, art);
-            art.setOnClickListener(v -> { if (item != null) open.accept(item); });
-            art.setOnFocusChangeListener((v, on) -> { if (on && item != null) focus.accept(item.pageUrl); });
-        }
-
-        void bind(ChannelData.Item value) {
-            item = value;
-            setVisibility(value == null ? INVISIBLE : VISIBLE);
-            art.setFocusable(value != null);
-            art.setClickable(value != null);
-            art.setTag(value == null ? null : value.pageUrl);
-            art.setContentDescription(value == null ? null : value.title);
-            String name = value == null ? "" : value.title;
-            title.setText(name);
-            letter.setText(value == null ? "" : posterLetter(name));
-            tags.setText(value == null ? "" : join(value.tags, 2));
-            tags.setVisibility(value == null || value.tags.isEmpty() ? GONE : VISIBLE);
-            ChannelPosters.load(image, letter, value == null ? null : value.posterUrl, width,
-                value == null ? null : value.referer);
-        }
-
-        void focusSection(java.util.function.BooleanSupplier move) {
-            art.setOnKeyListener((v, key, event) ->
-                key == android.view.KeyEvent.KEYCODE_DPAD_LEFT &&
-                event.getAction() == android.view.KeyEvent.ACTION_DOWN && move.getAsBoolean());
-        }
-
-        String key() { return item == null ? null : item.pageUrl; }
+    static String duration(long seconds) {
+        if (seconds < 0) return "";
+        long hours = seconds / 3600, minutes = (seconds % 3600) / 60, rest = seconds % 60;
+        return hours > 0 ? String.format(Locale.ROOT, "%d:%02d:%02d", hours, minutes, rest)
+            : String.format(Locale.ROOT, "%d:%02d", minutes, rest);
     }
 
-    private static String posterLetter(String title) {
-        for (int start = 0; start < title.length();) {
+    static String firstLetter(String title) {
+        for (int start = 0; title != null && start < title.length(); ) {
             int codePoint = title.codePointAt(start);
             int end = start + Character.charCount(codePoint);
-            if (Character.isLetter(codePoint) && (end == title.length() || title.charAt(end) != '\uFE0F')) {
-                return title.substring(start, end).toUpperCase(java.util.Locale.ROOT);
+            if (Character.isLetterOrDigit(codePoint) && (end == title.length() || title.charAt(end) != '\uFE0F')) {
+                return title.substring(start, end).toUpperCase(Locale.ROOT);
             }
             start = end;
         }
         return "▸";
     }
 
-    static View sectionLabel(Activity activity, String value) {
-        TextView view = text(activity, value, App.tv ? 14 : 12, Home.MUTED, true);
-        view.setPadding(0, dp(activity, 12), 0, dp(activity, 6));
-        return view;
+    static String meta(ChannelData.Item item, boolean catalog) {
+        StringBuilder out = new StringBuilder();
+        if (catalog) out.append(App.t(R.string.channel_catalog_label));
+        String time = catalog ? "" : duration(item.durationSeconds);
+        if (!time.isEmpty()) {
+            if (out.length() > 0) out.append(" · ");
+            out.append(time);
+        }
+        for (int i = 0; i < item.tags.size() && i < 2; i++) {
+            String tag = item.tags.get(i);
+            if (tag == null || tag.isEmpty()) continue;
+            if (out.length() > 0) out.append(" · ");
+            out.append(tag);
+        }
+        return out.toString();
     }
 
-    private static TextView text(Activity activity, String value, float size, int color, boolean bold) {
-        TextView view = new TextView(activity);
-        view.setText(value);
-        view.setTextSize(size);
-        view.setTextColor(color);
-        if (bold) view.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-        return view;
+    /** One wide tile. It takes focus, clicks, and loads its cover with the site's referer and cookies. */
+    static final class Tile extends FrameLayout {
+        final ImageView image;
+        final TextView letter, title, sub;
+        final int width, height;
+        boolean catalog;
+        ChannelData.Item item;
+
+        Tile(Home host, int width, int height,
+             java.util.function.Consumer<ChannelData.Item> open, java.util.function.Consumer<String> focus) {
+            super(host);
+            this.width = width;
+            this.height = height;
+            setLayoutParams(new AbsListView.LayoutParams(width, height));
+            setBackground(host.rounded(Home.CARD, host.dp(14)));
+            setClipToOutline(true);
+            setOutlineProvider(new android.view.ViewOutlineProvider() {
+                @Override public void getOutline(View view, android.graphics.Outline outline) {
+                    outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), host.dp(14));
+                }
+            });
+            image = new ImageView(host);
+            image.setScaleType(ImageView.ScaleType.CENTER_CROP);
+            addView(image, new FrameLayout.LayoutParams(-1, -1));
+            letter = host.text("", host.sp(26, 22), 0x55FFFFFF, true);
+            letter.setGravity(Gravity.CENTER);
+            addView(letter, new FrameLayout.LayoutParams(-1, -1));
+            LinearLayout info = new LinearLayout(host);
+            info.setOrientation(LinearLayout.VERTICAL);
+            info.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[]{0x00000000, 0xD9000000}));
+            info.setPadding(host.dp(10), host.dp(22), host.dp(10), host.dp(8));
+            title = host.text("", host.sp(13, 12), 0xFFFFFFFF, true);
+            title.setMaxLines(2);
+            title.setEllipsize(TextUtils.TruncateAt.END);
+            info.addView(title);
+            sub = host.text("", host.sp(11, 10), 0xCCFFFFFF, false);
+            sub.setSingleLine(true);
+            sub.setEllipsize(TextUtils.TruncateAt.END);
+            sub.setPadding(0, host.dp(2), 0, 0);
+            info.addView(sub);
+            addView(info, new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM));
+            host.focusable(this, host.dp(14));
+            setOnClickListener(v -> {
+                if (item != null) open.accept(item);
+            });
+            View.OnFocusChangeListener ring = getOnFocusChangeListener();
+            setOnFocusChangeListener((view, has) -> {
+                if (ring != null) ring.onFocusChange(view, has);
+                if (has && item != null) focus.accept(String.valueOf(getTag()));
+            });
+        }
+
+        void bind(ChannelData.Item value, boolean isCatalog) {
+            item = value;
+            catalog = isCatalog;
+            if (value == null) {
+                setVisibility(INVISIBLE);
+                setFocusable(false);
+                setClickable(false);
+                setTag(null);
+                image.setTag(null);
+                image.setImageDrawable(null);
+                return;
+            }
+            setVisibility(VISIBLE);
+            setTag((catalog ? "c" : "v") + value.pageUrl);
+            setContentDescription(value.title);
+            setFocusable(true);
+            setClickable(true);
+            title.setText(value.title);
+            letter.setText(firstLetter(value.title));
+            String line = meta(value, catalog);
+            sub.setText(line);
+            sub.setVisibility(line.isEmpty() ? GONE : VISIBLE);
+            ChannelPosters.load(image, letter, value.posterUrl, width, value.referer);
+        }
     }
 
-    private static void focusable(Activity activity, View view) {
-        StateListDrawable ring = new StateListDrawable();
-        GradientDrawable focused = new GradientDrawable();
-        focused.setColor(0x00000000);
-        focused.setCornerRadius(dp(activity, 10));
-        focused.setStroke(dp(activity, 3), Home.ACCENT);
-        ring.addState(new int[]{android.R.attr.state_focused}, focused);
-        ring.addState(new int[0], new GradientDrawable());
-        view.setBackground(background(activity, Home.CARD, 10, false));
-        view.setForeground(ring);
-        view.setFocusable(true);
-        view.setClickable(true);
-    }
-
-    private static GradientDrawable background(Activity activity, int color, int radius, boolean ring) {
-        GradientDrawable drawable = new GradientDrawable();
-        drawable.setColor(color);
-        drawable.setCornerRadius(dp(activity, radius));
-        if (ring) drawable.setStroke(dp(activity, 1), 0x22FFFFFF);
-        return drawable;
-    }
-
-    private static int dp(Activity activity, int value) {
-        return Math.round(value * activity.getResources().getDisplayMetrics().density);
-    }
-
-    private static String join(List<String> values, int limit) {
+    static String join(List<String> values, int limit) {
         StringBuilder result = new StringBuilder();
         for (int index = 0; index < Math.min(values.size(), limit); index++) {
             if (index > 0) result.append(" · ");

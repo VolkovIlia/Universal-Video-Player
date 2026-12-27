@@ -59,6 +59,22 @@ final class SiteAddress {
         return origin != null && target != null && origin.equals(target);
     }
 
+    /** A page URL that belongs to the site (same host or a sibling subdomain), raw with its query; null otherwise. */
+    static String channelPage(String siteUrl, String pageUrl) {
+        String source = normalize(siteUrl), page = normalize(pageUrl);
+        if (source == null || page == null) return null;
+        URI left = URI.create(source), right = URI.create(page);
+        if (left.getPort() != right.getPort()) return null;
+        String a = withoutWww(left.getHost()), b = withoutWww(right.getHost());
+        if (a.equals(b)) return page;
+        if (a.indexOf('.') < 0 || b.indexOf('.') < 0) return null;
+        return a.endsWith("." + b) || b.endsWith("." + a) ? page : null;
+    }
+
+    private static String withoutWww(String host) {
+        return host.startsWith("www.") ? host.substring(4) : host;
+    }
+
     private static boolean hasWhitespace(String value) {
         for (int index = 0; index < value.length(); index++) {
             if (Character.isWhitespace(value.charAt(index))) return true;

@@ -37,6 +37,8 @@ final class ChannelWebView {
             else onChannelError(message);
         }
         default void onInferredCatalog(String url) { }
+        default void onAdult() { }
+        default void onStructure(ChannelData.Structure structure) { }
     }
 
     private final WebView web;
@@ -45,7 +47,7 @@ final class ChannelWebView {
     private final ChannelNavigator navigator;
     private final Sniffer sniffer = new Sniffer(this::videoSeen, this::captureVideo);
     private String origin, pageUrl, blockedUrl, siteSnapshot;
-    private boolean detail, destroyed, handed, captureQueued, autoFollowed, directLoads;
+    private boolean detail, destroyed, handed, captureQueued, autoFollowed, directLoads, adultChecked;
     private int detailTicket, videoAttempts;
     private ChannelData.ItemType detailType = ChannelData.ItemType.UNKNOWN;
 
@@ -59,11 +61,12 @@ final class ChannelWebView {
 
     void open(String url, String knownOrigin) {
         String normalized = SiteAddress.normalize(url);
-        if (normalized == null) { listener.onChannelError("Некорректный адрес сайта"); return; }
+        if (normalized == null) { listener.onChannelError(App.t(R.string.channel_invalid_url)); return; }
         detailTicket++;
         setDetail(false);
         origin = knownOrigin == null ? SiteAddress.origin(normalized) : knownOrigin;
         blockedUrl = null;
+        adultChecked = false;
         directLoads = Warp.state == Warp.State.OFF || Warp.state == Warp.State.FAILED;
         navigator.open(ChannelFeed.routeKey(url), origin);
     }
@@ -91,6 +94,7 @@ final class ChannelWebView {
 
     void search(String query, String fallback) { navigator.search(query, fallback); }
     boolean hasSearch() { return navigator.hasSearch(); }
+    void recheckStructure() { if (!destroyed) navigator.recheckStructure(); }
     String siteSnapshot() { return siteSnapshot; }
     void apply(ChannelData.Operation operation) { navigator.operation(operation, null); }
     void loadMore(boolean manual) { navigator.more(manual); }
@@ -110,6 +114,16 @@ final class ChannelWebView {
         settings.setBlockNetworkImage(!playing);
     }
 
+    // A phone user agent keeps site pages on their light mobile layouts: TV/desktop
+    // layouts render video shelves with scripts (no links) and load far heavier pages.
+    static String mobileAgent(WebView view) {
+        String current = view.getSettings().getUserAgentString();
+        java.util.regex.Matcher matcher = java.util.regex.Pattern.compile("Chrome/[0-9.]+").matcher(current);
+        String chrome = matcher.find() ? matcher.group() : "Chrome/91.0.4472.114";
+        return "Mozilla/5.0 (Linux; Android 12; Pixel 6) AppleWebKit/537.36 (KHTML, like Gecko) " + chrome +
+            " Mobile Safari/537.36";
+    }
+
     private void configure() {
         WebSettings settings = web.getSettings();
         settings.setJavaScriptEnabled(true);
@@ -123,7 +137,7 @@ final class ChannelWebView {
         settings.setMixedContentMode(WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE);
         if (android.os.Build.VERSION.SDK_INT >= 33) settings.setAlgorithmicDarkeningAllowed(true);
         else if (android.os.Build.VERSION.SDK_INT >= 29) settings.setForceDark(WebSettings.FORCE_DARK_ON);
-        settings.setUserAgentString(settings.getUserAgentString().replace("; wv", "").replace(" Version/4.0", ""));
+        settings.setUserAgentString(mobileAgent(web));
         CookieManager.getInstance().setAcceptThirdPartyCookies(web, true);
         web.setBackgroundColor(Home.BG);
         web.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
@@ -161,8 +175,15 @@ final class ChannelWebView {
 
         @Override public void onPageFinished(WebView view, String url) {
             if (destroyed || SiteAddress.normalize(url) == null) return;
-            if (!detail) navigator.finished(url);
-            else if (blockedUrl == null && url.equals(web.getUrl())) {
+            if (!detail) {
+                navigator.finished(url);
+                if (!adultChecked) {
+                    adultChecked = true;
+                    web.evaluateJavascript(scripts.adultMark(), value -> {
+                        if (!destroyed && "adult".equals(JsonWire.unwrap(value))) listener.onAdult();
+                    });
+                }
+            } else if (blockedUrl == null && url.equals(web.getUrl())) {
                 captureSnapshot(url);
                 queueCapture(300);
             }
@@ -170,18 +191,16 @@ final class ChannelWebView {
 
         @Override public void onReceivedHttpError(WebView view, WebResourceRequest request, WebResourceResponse error) {
             if (!request.isForMainFrame()) return;
-            String message = ChannelAccess.http(error.getStatusCode());
+            int status = error.getStatusCode();
             String url = request.getUrl().toString();
-            if (message != null) loadError(url, message, true);
-            else if (error.getStatusCode() >= 400) {
-                loadError(url, "Не удалось загрузить страницу (HTTP " + error.getStatusCode() + ")", false);
-            }
+            if (ChannelAccess.httpBlocked(status)) loadError(url, ChannelAccess.http(status), true);
+            else if (status >= 400) loadError(url, App.t(R.string.channel_http_error, status), false);
         }
 
         @Override public void onReceivedError(WebView view, WebResourceRequest request,
                                               android.webkit.WebResourceError error) {
             if (!request.isForMainFrame() || String.valueOf(error.getDescription()).contains("ERR_ABORTED")) return;
-            loadError(request.getUrl().toString(), "Сайт не открылся. Проверьте соединение и повторите.", false);
+            loadError(request.getUrl().toString(), App.t(R.string.channel_network_error), false);
         }
     }
 
@@ -270,7 +289,7 @@ final class ChannelWebView {
         web.evaluateJavascript(scripts.access(), value -> {
             if (!currentDetail(ticket)) return;
             String barrier = ChannelAccess.barrier(JsonWire.unwrap(value));
-            if (barrier != null) loadError(web.getUrl(), barrier, true);
+            if (barrier != null) loadError(web.getUrl(), ChannelAccess.message(barrier), true);
             else captureAccessibleVideo(ticket);
         });
     }
