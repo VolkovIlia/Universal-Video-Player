@@ -294,13 +294,13 @@ public class ChannelActivity extends Activity implements ChannelWebView.Listener
             receiveSiteAction(data);
             return;
         }
-        if (resultCode == PlayerActivity.RESULT_SOURCE_RETRY && openedItem != null && sourceRefreshes < 4) {
+        if (resultCode == PlayerActivity.RESULT_FAILED && openedItem != null && sourceRefreshes < 4) {
             sourceRefreshes++;
             requestItem(openedItem, sourceRefreshes == 1 ? "Обновляю видео…" : "Пробую другой источник…");
             return;
         }
         screen.hideOpening();
-        if (resultCode == PlayerActivity.RESULT_SOURCE_RETRY) {
+        if (resultCode == PlayerActivity.RESULT_FAILED) {
             openedItem = null;
             sourceRefreshes = 0;
             screen.setError("Не удалось открыть видео. Выберите его ещё раз.");

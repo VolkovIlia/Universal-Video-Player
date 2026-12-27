@@ -20,6 +20,9 @@
     <string name="web_reload">إعادة التحميل</string>
     <string name="web_play_native">التشغيل في AnantPlayer</string>
     <string name="web_native_auto">AnantPlayer: تلقائي (يتحوّل عند بدء الفيديو)</string>
+    <string name="player_mode_auto">تلقائي: ينتقل الفيديو إلى AnantPlayer من تلقاء نفسه</string>
+    <string name="player_mode_manual">يدوي: يشغّله الموقع؛ اضغط زر AnantPlayer لنقله</string>
+    <string name="player_mode_off">متوقف: يعمل الموقع وحده</string>
     <string name="web_native_off">AnantPlayer: معطّل</string>
     <string name="web_native_off_toast">تم إيقاف AnantPlayer</string>
     <string name="web_native_on_toast">تم تشغيل AnantPlayer</string>
@@ -75,6 +78,7 @@
     <string name="title_added">تمت الإضافة إلى قائمتي</string>
     <string name="title_removed">تمت الإزالة من قائمتي</string>
     <string name="title_watch_heading">"شاهد على  ·  انقر على موقع لفتح «%1$s»"</string>
+    <string name="title_sites_direct">"الأفضل"</string>
     <string name="title_cast">طاقم التمثيل</string>
     <string name="title_director">المخرج</string>
     <string name="title_writer">الكاتب</string>
@@ -136,4 +140,10 @@
     <string name="iptv_restore_all">استعادة الكل %1$d</string>
     <string name="iptv_restored">عادت %1$s إلى القوائم</string>
     <string name="iptv_restored_all">عادت %1$s قناة إلى القوائم</string>
+    <string name="title_resume_on">متابعة على %1$s · %2$s</string>
+    <string name="title_resume_ep_on">متابعة %1$s على %2$s</string>
+    <string name="title_restart">من البداية</string>
+    <string name="title_move">نقل</string>
+    <string name="title_move_tv">يسار / يمين للنقل، OK للتثبيت</string>
+    <string name="title_move_phone">اضغط الموقع الذي سيوضع قبله</string>
 </resources>

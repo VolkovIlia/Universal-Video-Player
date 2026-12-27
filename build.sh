@@ -11,14 +11,13 @@ else BT=$(ls -d "$SDK"/build-tools/* | sort -V | tail -1)
 fi
 JAR=$SDK/platforms/android-34/android.jar
 LIBS=$(ls libs/*.jar | tr '\n' ':')
-VERSION_CODE=${VERSION_CODE:-22400}
-VERSION_NAME=${VERSION_NAME:-2.24.0}   # CI overrides both from the release tag
+VERSION_CODE=${VERSION_CODE:-23600}
+VERSION_NAME=${VERSION_NAME:-2.36.0}   # CI overrides both from the release tag
 if [ "${UNSIGNED_RELEASE:-0}" = 1 ] && [ -n "${TEST_EXPORT:-}${PHONE_QA:-}${DEBUG_TV:-}${SMOKE_SIGN:-}" ]; then
   echo 'Unsigned release mode cannot build test, debug or smoke APKs' >&2
   exit 2
 fi
 cd "$(dirname "$0")"
-scripts/fetch-assets.sh   # ad blocklist (kept out of the repository)
 rm -rf build && mkdir -p build/classes
 
 make_local_key() (
@@ -90,6 +89,8 @@ fi
 if [ -n "$DEBUG_TV" ]; then # a real device: the normal TV build with web inspection on (chrome://inspect), nothing else changed
   sed -e 's|<application |<application android:debuggable="true" |' AndroidManifest.xml > build/AndroidManifest-debug.xml
   pack tv build/AndroidManifest-debug.xml AnantPlay-TV-debug.apk
+  sed -e '/LEANBACK_LAUNCHER/d' -e 's| android:banner="@drawable/banner"||' build/AndroidManifest-debug.xml > build/AndroidManifest-android-debug.xml
+  pack android build/AndroidManifest-android-debug.xml AnantPlay-Android-debug.apk   # the same for a real phone
   exit 0
 fi
 pack tv AndroidManifest.xml "AnantPlay-TV-v$VERSION_NAME.apk"

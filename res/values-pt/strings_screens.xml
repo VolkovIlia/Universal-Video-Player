@@ -20,6 +20,9 @@
     <string name="web_reload">Recarregar</string>
     <string name="web_play_native">Reproduzir no AnantPlayer</string>
     <string name="web_native_auto">AnantPlayer: automático (troca quando um vídeo começa)</string>
+    <string name="player_mode_auto">Automático: o vídeo passa sozinho para o AnantPlayer</string>
+    <string name="player_mode_manual">Manual: o site reproduz; aperte o botão AnantPlayer para passar</string>
+    <string name="player_mode_off">Desativado: o site funciona sozinho</string>
     <string name="web_native_off">AnantPlayer: desligado</string>
     <string name="web_native_off_toast">AnantPlayer desligado</string>
     <string name="web_native_on_toast">AnantPlayer ligado</string>
@@ -75,6 +78,7 @@
     <string name="title_added">Adicionado à Minha lista</string>
     <string name="title_removed">Removido da Minha lista</string>
     <string name="title_watch_heading">"Assistir em  ·  toque em um site para abrir “%1$s”"</string>
+    <string name="title_sites_direct">"Melhores"</string>
     <string name="title_cast">Elenco</string>
     <string name="title_director">Direção</string>
     <string name="title_writer">Roteiro</string>
@@ -136,4 +140,10 @@
     <string name="iptv_restore_all">Restaurar todos os %1$d</string>
     <string name="iptv_restored">%1$s voltou às listas</string>
     <string name="iptv_restored_all">%1$s canais voltaram às listas</string>
+    <string name="title_resume_on">Continuar em %1$s · %2$s</string>
+    <string name="title_resume_ep_on">Continuar %1$s em %2$s</string>
+    <string name="title_restart">Do início</string>
+    <string name="title_move">Mover</string>
+    <string name="title_move_tv">Esquerda / Direita para mover, OK para colocar</string>
+    <string name="title_move_phone">Toque no site antes do qual ele vai</string>
 </resources>

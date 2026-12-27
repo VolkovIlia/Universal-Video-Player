@@ -32,6 +32,8 @@ final class Pointer {
         boolean deliver(KeyEvent e);
         /** A tap at window x,y on the app's own controls over the page (the address bar); true = handled, the page gets nothing. */
         default boolean tapAt(float x, float y) { return false; }
+        /** The page asked for the remote's arrows and OK itself (a site's own video viewer, X's): the cursor stays out of the way. */
+        default boolean pageKeys() { return false; }
     }
 
     static final long HOLD_MS = 5000, RING_AFTER_MS = 600;
@@ -59,13 +61,15 @@ final class Pointer {
     final Runnable idle = new Runnable() {
         @Override public void run() {
             long t = SystemClock.uptimeMillis();
-            if (on && t - videoAt < 2500 && t - lastInput > 10000 && dot.getAlpha() == 1f) dot.animate().alpha(0).setDuration(400).start();
+            if (on && host.pageKeys()) { if (dot.getAlpha() > 0f) { dot.animate().cancel(); dot.setAlpha(0f); } }   // a site's own viewer has the keys (X's): no cursor
+            else if (on && t - videoAt < 2500 && t - lastInput > 10000 && dot.getAlpha() == 1f) dot.animate().alpha(0).setDuration(400).start();
             App.main.postDelayed(this, 1000);
         }
     };
 
     void woke() {
         lastInput = SystemClock.uptimeMillis();
+        if (host.pageKeys()) return;   // the keys go to the page, the cursor stays away
         if (dot.getAlpha() < 1f) { dot.animate().cancel(); dot.setAlpha(1f); }
     }
 
@@ -129,7 +133,7 @@ final class Pointer {
         woke();
         int k = e.getKeyCode();
         if (k == KeyEvent.KEYCODE_DPAD_CENTER || k == KeyEvent.KEYCODE_ENTER || k == KeyEvent.KEYCODE_NUMPAD_ENTER) return ok(e);
-        if (!on || k < KeyEvent.KEYCODE_DPAD_UP || k > KeyEvent.KEYCODE_DPAD_RIGHT) return host.deliver(e);
+        if (!on || host.pageKeys() || k < KeyEvent.KEYCODE_DPAD_UP || k > KeyEvent.KEYCODE_DPAD_RIGHT) return host.deliver(e);
         if (e.getAction() == KeyEvent.ACTION_DOWN && e.getRepeatCount() == 0) {
             if (held.isEmpty()) {
                 heldFor = 0;
@@ -162,7 +166,7 @@ final class Pointer {
             return true;
         }
         if (down == null) return host.deliver(e);
-        if (on) {
+        if (on && !host.pageKeys()) {
             tap();
             return true;
         }

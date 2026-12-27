@@ -17,6 +17,8 @@ public class AuthActivity extends Activity {
     WebView web;
     String redirect;
 
+    @Override protected void attachBaseContext(android.content.Context base) { super.attachBaseContext(App.language(base)); }
+
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
         redirect = getIntent().getStringExtra("redirect");
@@ -31,6 +33,7 @@ public class AuthActivity extends Activity {
             }
         });
         setContentView(web);
+        web.requestFocus();   // a TV remote moves over the page's fields and buttons from the start
         web.loadUrl(getIntent().getStringExtra("url"));
     }
 

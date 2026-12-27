@@ -73,16 +73,19 @@ public class PlayerActivity extends Activity {
     String casting;                  // the TV this video was sent to, while the phone is its remote
     static final float[] SPEEDS = {0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f};
     static final int GESTURE_BAR_DP = 140;
-    /** The page's stream kept failing: ask the channel to open the item again and get a fresh URL. */
-    static final int RESULT_SOURCE_RETRY = 2;
-    static final int RESULT_SITE_ACTION = 3;
+    /** A site panel asked for another video, a catalogue or a search on the site. */
+    static final int RESULT_SITE_ACTION = RESULT_FIRST_USER + 2;
 
     ExoPlayer player;
     SurfaceView surface;
+    Glow glow;   // the ambient light in the strips the picture leaves empty
     android.view.TextureView texture;   // Crop and Stretch draw here (see fit)
     boolean onTexture;
     TextView subtitle, title, time, timeTotal, notice;
     View spinner;
+    TextView speedLine;   // under the spinner while it buffers: how fast the video comes in
+    final java.util.concurrent.atomic.AtomicLong netBytes = new java.util.concurrent.atomic.AtomicLong();   // every byte the player downloaded
+    long speedBytes, speedAt, olderBytes, olderAt;   // the last two looks at the bytes downloaded, and when
     ImageView playPause;
     SeekBar seek;
     View controls;
@@ -92,20 +95,23 @@ public class PlayerActivity extends Activity {
     long pending = -1; // where the last seek key press is heading; the real seek happens once the key rests
     float videoRatio;
     long hideAt;
-    LinearLayout chipRow;
+    LinearLayout chipRow, centerRow;
     final List<LinearLayout> chips = new ArrayList<>();
-    LinearLayout chipCast, chipRotate, chipEpisodes, chipPrev, chipNext, chipDub, chipServers, chipQuality, chipAudio, chipSubs, chipDownload, chipMore;
+    LinearLayout chipCast, chipRotate, chipEpisodes, chipPrev, chipNext, chipDub, chipServers, chipQuality, chipSubs, chipSpeed, chipDownload, chipMore, chipHome;
     LinearLayout chipSiteInfo, chipSiteRelated;
     private SiteVideoPanels sitePanels;
     private Runnable shelfGrowth;
+    boolean downloadInMore;   // phone: the row is narrow, so Download (picked now and then) is in More; Quality stays in the row
+    boolean audioFromPage;   // the language button lists the page's languages (Sub / Dub, English / Hindi), not the stream's audio tracks
     Catalog.Title seriesInfo;   // the series playing, with its episodes (for Episodes and Next)
     View panel;                 // the Episodes list, over the video
     boolean shelfOpen;          // the panel is the strip of cards along the bottom (the controls stay on with it)
     TextView skipBtn;           // Skip intro / Skip recap / Next episode, over the picture
+    ImageView adultHome;        // the floating home button in an adult stream: always on screen, top right
     TextView tip;               // the name of the button the remote is on (icons only otherwise)
     View tipFor;                // the button the label above is showing the name of
     final SpeechMeter meter = new SpeechMeter();   // how loud the dialogue is, every 0.1 s (subtitle auto-sync)
-    List<long[]> syncCues;      // the downloaded subtitle file's lines, to line up with the speech
+    List<long[]> syncCues;      // the shown subtitle file's lines (as the file times them), to line up with the speech
     int syncTries;
     long syncSet;               // the timing auto-sync last set (a different one means you set it yourself: then it stops)
     List<Skips.Part> skips = new ArrayList<>();
@@ -133,7 +139,7 @@ public class PlayerActivity extends Activity {
     MediaItem.Builder mediaItem;   // kept so an OpenSubtitles pick can be added to the playing stream
     List<MediaItem.SubtitleConfiguration> subList;
     List<QualityOption> directQualities = new ArrayList<>();   // a page's one-URL-per-quality list
-    String streamUrl, streamMime;
+    String streamMime;
     long qualityAt;
 
     private float shownFps;
@@ -162,6 +168,8 @@ public class PlayerActivity extends Activity {
         return c != null ? c : getIntent().getStringExtra("url");
     }
 
+    @Override protected void attachBaseContext(android.content.Context base) { super.attachBaseContext(App.language(base)); }
+
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
         current = this;
@@ -173,13 +181,19 @@ public class PlayerActivity extends Activity {
             : getIntent().hasExtra("mime") ? getIntent().getStringExtra("mime")
             : getIntent().getBooleanExtra("dash", false) ? androidx.media3.common.MimeTypes.APPLICATION_MPD
             : Sniffer.path(url).endsWith(".flv") ? androidx.media3.common.MimeTypes.VIDEO_FLV
+            : Sniffer.path(url).endsWith(".mp4") ? androidx.media3.common.MimeTypes.VIDEO_MP4
             : androidx.media3.common.MimeTypes.APPLICATION_M3U8;
         directQualities = QualityOption.parse(getIntent().getStringExtra("qualities"));
         base = Sniffer.path(url);
         Subs.delayMs = 0;   // timing belongs to one video
         // The manifest says fullUser: a phone opens the player the way it is held (no landscape flash), a TV is landscape anyway.
         // The Full screen button turns a phone by hand.
-        if (getIntent().hasExtra("mime")) sibs = Iptv.siblings(channel());   // a live channel: its neighbours
+        if (getIntent().hasExtra("mime")) {   // a channel: the row or filtered grid it was picked from, else its category's neighbours
+            List<Iptv.Channel> from = Iptv.pickedFrom;
+            boolean in = false;
+            if (from != null) for (Iptv.Channel c : from) in |= c.url.equals(channel());
+            sibs = in && from.size() > 1 ? from : Iptv.siblings(channel());
+        }
         SiteVideoContext site = SiteVideoContext.read(getIntent());
         if (site != null && !getIntent().hasExtra("mime")) sitePanels = new SiteVideoPanels(this, site);
         buildUi();
@@ -220,8 +234,28 @@ public class PlayerActivity extends Activity {
             i -> new String[]{list.get(i).name, list.get(i).logo}, i -> { if (list.get(i) != me) playChannel(list.get(i)); }, at - from);
     }
 
-    /** A movie: other movies to go to (the viewer's country's when there are, else the new ones), as the same strip. Picking one opens its page. */
+    /**
+     * More like this: AIOMetadata's similar titles (the title page's row), else Recs (same language and genres), as a strip;
+     * a movie with none gets the popular ones. Picking one opens its page.
+     */
     void moreShelf() {
+        String imdb = getIntent().getStringExtra("imdb"), type = getIntent().getBooleanExtra("series", false) ? "series" : "movie";
+        say(App.t(R.string.home_loading));
+        App.io.execute(() -> {
+            List<Catalog.Title> like = Aio.catalog(type, "aiom.similar") != null ? Catalog.list(type, Aio.ROW + type + "/aiom.similar/similar=" + imdb) : null;
+            if (like == null || like.isEmpty()) like = Recs.like(imdb, type);
+            List<Catalog.Title> found = like;
+            runOnUiThread(() -> {
+                if (isFinishing() || player == null) return;
+                if (!found.isEmpty()) moreShelf(found, App.t(R.string.player_more_like));
+                else if (seriesInfo == null) popularShelf();
+                else say(App.t(R.string.home_nothing_here));
+            });
+        });
+    }
+
+    /** Other movies to go to (the viewer's country's when there are, else the new ones), as the same strip. */
+    void popularShelf() {
         String region = App.region();
         List<Catalog.Title> hit = Catalog.languages(region).length > 0 ? Catalog.cached("movie", "local=" + region) : null;
         if (hit == null || hit.isEmpty()) hit = Catalog.cached("movie", "genre=" + Catalog.NEW);
@@ -230,21 +264,21 @@ public class PlayerActivity extends Activity {
             say(App.t(R.string.home_loading));
             App.io.execute(() -> {
                 List<Catalog.Title> got = Catalog.list("movie", "");
-                runOnUiThread(() -> { if (isFinishing()) return; if (got == null || got.isEmpty()) say(App.t(R.string.home_catalog_offline)); else moreShelf(got); });
+                runOnUiThread(() -> { if (isFinishing()) return; if (got == null || got.isEmpty()) say(App.t(R.string.home_catalog_offline)); else moreShelf(got, App.t(R.string.player_more_watch)); });
             });
             return;
         }
-        moreShelf(hit);
+        moreShelf(hit, App.t(R.string.player_more_watch));
     }
 
-    void moreShelf(List<Catalog.Title> l) {
+    void moreShelf(List<Catalog.Title> l, String heading) {
         String playing = String.valueOf(getIntent().getStringExtra("imdb"));
         List<Catalog.Title> list = new ArrayList<>();
         for (Catalog.Title t : l) if (!t.id.equals(playing) && list.size() < 40) list.add(t);
-        shelf(App.t(R.string.player_more_watch), list.size(), 1, i -> new String[]{list.get(i).name, list.get(i).poster}, i -> {
+        shelf(heading, list.size(), 1, i -> new String[]{list.get(i).name, list.get(i).poster}, i -> {
             Catalog.Title t = list.get(i);
             startActivity(new Intent(this, TitleActivity.class).putExtra("id", t.id).putExtra("type", t.type).putExtra("name", t.name)
-                .putExtra("year", t.year).putExtra("poster", t.poster).putExtra("tmdb", t.tmdb));
+                .putExtra("year", t.year).putExtra("poster", t.poster).putExtra("tmdb", t.tmdb).putExtra("anime", t.anime));
             finish();
         }, -1);
     }
@@ -446,7 +480,8 @@ public class PlayerActivity extends Activity {
     /** The subtitle panel (size, position, timing), with a sample line on screen when nothing is being said right now. */
     void subtitleStyle() {
         if (subtitle.getVisibility() != View.VISIBLE) { subtitle.setText(App.t(R.string.player_subs_sample)); subtitle.setVisibility(View.VISIBLE); }
-        Subs.panel(this, true, this::placeSubtitle, () -> showCues(player.getCurrentCues()));
+        long before = Subs.delayMs;   // kept only once Timing itself was changed (a size change must not keep "no sync needed")
+        Subs.panel(this, true, () -> { placeSubtitle(); if (Subs.delayMs != before) saveTiming(); }, () -> showCues(player.getCurrentCues()));
     }
 
     void buildUi() {
@@ -458,6 +493,8 @@ public class PlayerActivity extends Activity {
         texture = new android.view.TextureView(this);
         texture.setVisibility(View.GONE);
         root.addView(texture, new FrameLayout.LayoutParams(-1, -1));
+        glow = new Glow(this);
+        root.addView(glow, new FrameLayout.LayoutParams(-1, -1));
         root.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
             fit();
             if (r - l != or - ol) {
@@ -476,6 +513,13 @@ public class PlayerActivity extends Activity {
 
         spinner = new Home.Spinner(this);
         root.addView(spinner, new FrameLayout.LayoutParams(dp(56), dp(56), Gravity.CENTER));
+        speedLine = new TextView(this);
+        speedLine.setTextColor(0xCCFFFFFF);
+        speedLine.setTextSize(13);
+        speedLine.setShadowLayer(dp(3), 0, 0, Color.BLACK);
+        speedLine.setTranslationY(dp(44));   // just under the ring
+        speedLine.setVisibility(View.GONE);
+        root.addView(speedLine, new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER));
 
         notice = new TextView(this);
         notice.setTextColor(Color.WHITE);
@@ -558,14 +602,14 @@ public class PlayerActivity extends Activity {
         epLine.setVisibility(View.GONE);
         titles.addView(epLine);
         top.addView(titles, new LinearLayout.LayoutParams(0, -2, 1));
-        if (!App.tv) {   // a TV has More, Home
-            ImageView house = circle(R.drawable.ic_p_home, 40, () -> Home.goHome(this));
+        if (!App.tv || App.mac) {   // a TV has More, Home; a PC's mouse needs the button
+            ImageView house = circle(R.drawable.ic_p_home, 40, () -> { if (getIntent().getBooleanExtra("adult", false)) Home.goMature(this); else Home.goHome(this); });
             top.addView(house);
         }
         overlay.addView(top, new FrameLayout.LayoutParams(-1, -2, Gravity.TOP));
 
         // -10  PLAY  +10
-        LinearLayout cluster = new LinearLayout(this);
+        LinearLayout cluster = centerRow = new LinearLayout(this);
         cluster.setGravity(Gravity.CENTER);
         rew = skip(R.drawable.ic_p_replay, -10000);
         playPause = circle(R.drawable.ic_p_play, 68, this::toggle);
@@ -588,6 +632,8 @@ public class PlayerActivity extends Activity {
         seek.setPadding(dp(14), dp(14), dp(14), dp(14));   // a finger-sized strip to grab
         seek.setProgressTintList(android.content.res.ColorStateList.valueOf(Home.ACCENT));
         seek.setThumbTintList(android.content.res.ColorStateList.valueOf(Home.ACCENT));
+        seek.setSecondaryProgressTintList(android.content.res.ColorStateList.valueOf(0x80FFFFFF));   // what is buffered ahead: plain to see
+        seek.setProgressBackgroundTintList(android.content.res.ColorStateList.valueOf(0x40FFFFFF));
         seek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override public void onProgressChanged(SeekBar s, int p, boolean user) {
                 if (user) pending = p;
@@ -609,7 +655,7 @@ public class PlayerActivity extends Activity {
         timeTotal.setPadding(dp(10), 0, 0, 0);
         row.addView(timeTotal);
         bar.addView(row);
-        // One row of icon buttons: Previous / Next episode, Quality, Audio, Sub / Dub, Episodes, Servers, Subtitles, More (speed,
+        // One row of icon buttons: Previous / Next episode, Quality, Audio or Sub / Dub, Episodes, Servers, Subtitles, Speed, More (
         // boosts, zoom, from the start), Cast, Full screen. What each is set to shows under the title. Down puts the remote on them.
         chipRow = new LinearLayout(this);
         chipRow.setGravity(Gravity.CENTER);
@@ -620,8 +666,7 @@ public class PlayerActivity extends Activity {
         chipPrev = chip(R.drawable.ic_p_prev, () -> { int[] n = episodeStep(-1); if (n != null) playEpisode(n[0], n[1]); else playChannel(channelStep(-1)); });
         chipNext = chip(R.drawable.ic_p_next, () -> { int[] n = episodeStep(1); if (n != null) playEpisode(n[0], n[1]); else playChannel(channelStep(1)); });
         chipQuality = chip(R.drawable.ic_p_quality, this::pickQuality);
-        chipAudio = chip(R.drawable.ic_p_language, () -> pickTrack(player.getCurrentTracks(), C.TRACK_TYPE_AUDIO, App.t(R.string.player_audio), false));
-        chipDub = chip(R.drawable.ic_p_language, this::pickSubDub);
+        chipDub = chip(R.drawable.ic_p_language, () -> { if (audioFromPage) pickSubDub(); else pickTrack(player.getCurrentTracks(), C.TRACK_TYPE_AUDIO, App.t(R.string.player_audio), false, otherPageLanguages()); });
         chipEpisodes = chip(R.drawable.ic_p_episodes, () -> {
             if (sitePanels != null && seriesInfo == null) { sitePanels.related(); return; }
             if (shelfOpen) { closePanel(); return; }
@@ -631,11 +676,13 @@ public class PlayerActivity extends Activity {
         chipSiteRelated = chip(R.drawable.ic_p_more, () -> { if (sitePanels != null) sitePanels.related(); });
         chipServers = chip(R.drawable.ic_p_servers, () -> pickServer());
         chipSubs = chip(R.drawable.ic_p_subs, () -> pickTrack(player.getCurrentTracks(), C.TRACK_TYPE_TEXT, App.t(R.string.player_subtitles), true));
+        chipSpeed = chip(R.drawable.ic_p_speed, this::pickSpeed);
         chipDownload = chip(R.drawable.ic_download, this::confirmDownload);
         chipMore = chip(R.drawable.ic_p_tune, this::more);
         chipCast = chip(R.drawable.ic_p_cast, () -> { if (casting != null) openRemote(); else pickTv(); });
-        chipRotate = chip(R.drawable.ic_p_fullscreen, () -> setRequestedOrientation(landscape()
-            ? android.content.pm.ActivityInfo.SCREEN_ORIENTATION_USER_PORTRAIT : android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE));
+        chipRotate = chip(R.drawable.ic_p_fullscreen, () -> { if (App.mac) pcFullScreen(!pcFull); else setRequestedOrientation(landscape()
+            ? android.content.pm.ActivityInfo.SCREEN_ORIENTATION_USER_PORTRAIT : android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE); });
+        chipHome = chip(R.drawable.ic_p_home, () -> Home.goMature(this));   // a TV's way back to the 18+ tab: in the row the remote reaches
         bar.addView(chipRow, new LinearLayout.LayoutParams(-1, -2));
         overlay.addView(bar, new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM));
         controls = overlay;
@@ -680,6 +727,15 @@ public class PlayerActivity extends Activity {
         skp.setMargins(0, 0, dp(24), dp(150));
         root.addView(skipBtn, skp);
 
+        if (getIntent().getBooleanExtra("adult", false) && (!App.tv || App.mac)) {   // touch and mouse; a TV has the Home chip in the row
+            adultHome = circle(R.drawable.ic_p_home, 40, () -> Home.goMature(this));
+            adultHome.setFocusable(true);
+            adultHome.setContentDescription(App.t(R.string.player_home));
+            FrameLayout.LayoutParams hp = new FrameLayout.LayoutParams(dp(40), dp(40), Gravity.TOP | Gravity.END);
+            hp.setMargins(0, dp(14), dp(16), 0);
+            root.addView(adultHome, hp);
+        }
+
         // The debug overlay: monospace, a panel down the whole right edge, never takes a touch (the controls under it still work)
         debug = new TextView(this);
         debug.setTypeface(android.graphics.Typeface.MONOSPACE);
@@ -704,12 +760,20 @@ public class PlayerActivity extends Activity {
             cutTop = t;
             cutRight = r;
             debug.setPadding(dp(8), dp(10) + t, dp(8) + r, dp(10) + bt);   // clear of a camera cutout and the bottom edge
+            if (adultHome != null) ((FrameLayout.LayoutParams) adultHome.getLayoutParams()).setMargins(l, dp(14) + t, dp(16) + r, 0);
             int pad2 = dp(16);
             topBar.setPadding(dp(4) + l, dp(10) + t, pad2 + r, dp(26));
             bottomBar.setPadding(pad2 + l, dp(30), pad2 + r, dp(10) + bt);
             return in;
         });
-        root.setOnClickListener(v -> { if (panel != null) closePanel(); else if (controls.getVisibility() == View.VISIBLE) hideControls(); else showControls(); });
+        root.setOnClickListener(v -> {
+            if (doubleTapped) { doubleTapped = false; return; }   // the second tap of a double tap: onDoubleTap did its work
+            if (panel != null) closePanel();
+            else if (controls.getVisibility() == View.VISIBLE) hideControls();
+            // at the sides it may be the first tap of a -10 / +10: the controls wait until it is not
+            else if (downX < v.getWidth() / 3f || downX > v.getWidth() * 2 / 3f) App.main.postDelayed(tapShows, android.view.ViewConfiguration.getDoubleTapTimeout());
+            else showControls();
+        });
         root.setOnTouchListener(this::swipe);
         setContentView(root);
         root.setSystemUiVisibility(View.SYSTEM_UI_FLAG_FULLSCREEN | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
@@ -719,6 +783,8 @@ public class PlayerActivity extends Activity {
     // ---- swipe: up/down on the left half = brightness, on the right half = volume ----
 
     float downX, downY, startLevel;
+    boolean doubleTapped;
+    final Runnable tapShows = () -> { if (player != null) showControls(); };
     int swipeKind;   // 0 undecided, 1 brightness, 2 volume, -1 not a vertical swipe
 
     /** Settings, Player: swiping up and down on the picture changes the brightness (left half) and the volume (right half). On unless turned off. */
@@ -793,6 +859,8 @@ public class PlayerActivity extends Activity {
             }
 
             @Override public boolean onDoubleTap(MotionEvent e) {
+                App.main.removeCallbacks(tapShows);
+                doubleTapped = true;
                 float third = v.getWidth() / 3f;
                 if (e.getX() < third) seekBy(-10000);
                 else if (e.getX() > 2 * third) seekBy(10000);
@@ -800,6 +868,7 @@ public class PlayerActivity extends Activity {
                 return true;
             }
         });
+        if (ev.getActionMasked() == MotionEvent.ACTION_DOWN) doubleTapped = false;
         taps.onTouchEvent(ev);
         if (holding != 0) {
             if (ev.getActionMasked() == MotionEvent.ACTION_UP || ev.getActionMasked() == MotionEvent.ACTION_CANCEL) holdEnd();
@@ -884,22 +953,28 @@ public class PlayerActivity extends Activity {
         return t;
     }
 
-    /** A white rounded badge with the letters cut out of it, like the CC icon: "SUB", "DUB". */
+    /** A white rounded badge with the letters cut out of it, the size of the HD and CC icons (20 x 16 dp in a 24 dp box): "SUB", "ENG". */
     android.graphics.drawable.Drawable badge(String text) {
-        int w = dp(30), h = dp(20);
+        android.graphics.Paint p = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+        p.setTypeface(android.graphics.Typeface.create("sans-serif-condensed", android.graphics.Typeface.BOLD));   // three letters fit HD's width
+        p.setTextSize(dp(9));
+        p.setTextAlign(android.graphics.Paint.Align.CENTER);
+        int h = dp(24), w = Math.max(dp(20), (int) Math.ceil(p.measureText(text)) + dp(4));
         android.graphics.Bitmap b = android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.ARGB_8888);
         android.graphics.Canvas c = new android.graphics.Canvas(b);
-        android.graphics.Paint p = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
         p.setColor(Color.WHITE);
-        c.drawRoundRect(0, 0, w, h, dp(4), dp(4), p);
+        c.drawRoundRect(0, dp(4), w, dp(20), dp(2), dp(2), p);
         p.setXfermode(new android.graphics.PorterDuffXfermode(android.graphics.PorterDuff.Mode.CLEAR));
-        p.setTypeface(android.graphics.Typeface.create(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD));
-        p.setTextSize(dp(11));
-        p.setTextAlign(android.graphics.Paint.Align.CENTER);
-        p.setLetterSpacing(0.04f);
         android.graphics.Paint.FontMetrics fm = p.getFontMetrics();
         c.drawText(text, w / 2f, h / 2f - (fm.ascent + fm.descent) / 2, p);
         return new android.graphics.drawable.BitmapDrawable(getResources(), b);
+    }
+
+    /** The three letters on the language button: SUB when nothing is picked, else the language's first letters ("1. Hindi" is HIN, not "1."). */
+    static String langBadge(String name) {
+        String letters = name.replaceFirst("^[^\\p{L}]+", "");   // a site numbers its tracks ("1. Hindi") and may start them with a flag
+        if (letters.isEmpty()) letters = name;
+        return letters.isEmpty() ? "SUB" : letters.substring(0, Math.min(3, letters.length())).toUpperCase(Locale.ROOT);
     }
 
     /** Show or hide a button and give it its name (long press, TalkBack). What it is set to shows in the line under the title. */
@@ -919,6 +994,8 @@ public class PlayerActivity extends Activity {
     static String labelOf(androidx.media3.common.Format f, int numbered, int n) {
         String lang = f.language != null && !f.language.equals("und") ? new Locale(f.language).getDisplayLanguage() : null;
         String label = f.label == null || f.label.matches("(?i)(stream|audio|track|subtitles?|text)[ _-]?\\d*") ? null : f.label;
+        // an audio track named "English, German, Japanese" names its source, not the track: its language (a subtitle's "Chinese, Simplified" stays)
+        if (label != null && lang != null && numbered == R.string.player_audio_n && label.contains(",")) label = null;
         String name = lang == null ? (label != null ? label : App.t(numbered, n))
             : label == null || label.toLowerCase(Locale.ROOT).contains(lang.toLowerCase(Locale.ROOT)) ? (label != null ? label : lang) : lang + " \u00B7 " + label;
         return f.channelCount > 2 ? name + " " + (f.channelCount == 6 ? "5.1" : f.channelCount == 8 ? "7.1" : f.channelCount + "ch") : name;
@@ -960,6 +1037,13 @@ public class PlayerActivity extends Activity {
     static String[] audioLanguages() {
         String set = App.prefs.getString("audioLang", ""), device = Locale.getDefault().getLanguage();
         return set.equals(ORIGINAL) ? new String[0] : set.isEmpty() || set.equals(device) ? new String[]{device} : new String[]{set, device};
+    }
+
+    /** audioLanguages(), after the language the page's stream was switched to (null or "" when it was not). */
+    static String[] firstAudio(String picked) {
+        List<String> all = new ArrayList<>(java.util.Arrays.asList(audioLanguages()));
+        if (picked != null && !picked.isEmpty()) { all.remove(picked); all.add(0, picked); }
+        return all.toArray(new String[0]);
     }
 
     /** A site's audio choice ("Hindi", "हिन्दी", "Hindi Dub") is the language set in Settings (Auto: the device's). */
@@ -1010,6 +1094,7 @@ public class PlayerActivity extends Activity {
     private int fpsFrames;
     static final float[] RATES = {23.976f, 24, 25, 29.97f, 30, 48, 50, 59.94f, 60, 100, 119.88f, 120};
     final androidx.media3.exoplayer.video.VideoFrameMetadataListener fpsMeter = (ptsUs, releaseNs, format, media) -> {
+        filmLag = releaseNs / 1000000 - ptsUs / 1000;
         long gap = ptsUs - fpsLastUs;
         fpsLastUs = ptsUs;
         if (gap > 4000 && gap < 200000) fpsMinGapUs = Math.min(fpsMinGapUs, gap);   // 5 to 250 frames a second; seeks and splices give odd gaps
@@ -1053,11 +1138,17 @@ public class PlayerActivity extends Activity {
             // The page's own quality list
             show(chipQuality, true, App.t(R.string.player_quality_now, pq.isEmpty() ? (h.isEmpty() ? App.t(R.string.player_auto) : h) : pq));
         } else show(chipQuality, video > 1, App.t(R.string.player_quality_now, manual ? h : h.isEmpty() ? App.t(R.string.player_auto) : App.t(R.string.player_auto_quality, h)));
-        show(chipAudio, audio > 1, App.t(R.string.player_audio_now, audioNow));
+        // One language button, its badge says what plays: SUB / DUB on anime, ENG / HIN on the rest. Anime, or a stream with one
+        // audio track: the page's own list. A stream with its own tracks ("English, German, Japanese" in one): each track, then
+        // the page's other languages
+        audioFromPage = subDub().size() >= 2 && (animePage() || audio < 2);
+        String sd = audioFromPage ? subDubNow() : audioNow;
+        boolean langs = audioFromPage || audio > 1;
         boolean subsOn = textNow != null;
         String off = App.t(R.string.player_off);
         show(chipSubs, text > 0 || canSearchSubs(), App.t(R.string.player_subs_now, subsOn ? textNow : off));
         float sp = player.getPlaybackParameters().speed;
+        show(chipSpeed, !player.isCurrentMediaItemLive(), App.t(R.string.player_speed_now, speedLabel(sp)));
         show(chipDownload, canDownload(), App.t(R.string.player_download));
         show(chipMore, true, App.t(R.string.player_more));
         int[] next = episodeStep(1), prev = episodeStep(-1);
@@ -1069,13 +1160,13 @@ public class PlayerActivity extends Activity {
         show(chipSiteInfo, sitePanels != null, App.t(R.string.player_site_info));
         show(chipSiteRelated, sitePanels != null && seriesInfo != null, App.t(R.string.player_site_related));
         show(chipNext, next != null || up != null, next != null ? App.t(R.string.player_next_episode, next[0], next[1]) : up != null ? up.name : "");
-        String sd = subDubNow();
-        show(chipDub, subDub().size() >= 2, App.t(R.string.player_sub_dub, sd));
-        if (!sd.equals(chipDub.getTag())) {   // its icon says which: SUB or DUB (or the first letters of another, like HIN)
+        show(chipDub, langs, App.t(audioFromPage && animePage() ? R.string.player_sub_dub : R.string.player_audio_now, sd));
+        if (langs && !sd.equals(chipDub.getTag())) {   // its icon says which: SUB or DUB, ENG or HIN (the first letters)
             chipDub.setTag(sd);
             ImageView img = (ImageView) chipDub.getChildAt(0);
-            img.setImageDrawable(badge(sd.isEmpty() ? "SUB" : sd.substring(0, Math.min(3, sd.length())).toUpperCase(Locale.ROOT)));
-            img.getLayoutParams().width = dp(30);
+            android.graphics.drawable.Drawable d = badge(langBadge(sd));
+            img.setImageDrawable(d);
+            img.getLayoutParams().width = d.getIntrinsicWidth();
             img.requestLayout();
         }
         show(chipCast, !App.tv && (casting != null || Cast.any()), casting != null ? App.t(R.string.cast_playing_on, casting) : App.t(R.string.cast_to_tv));
@@ -1084,15 +1175,18 @@ public class PlayerActivity extends Activity {
         if (!epText.isEmpty()) info.add(epText);
         String q = !dq.isEmpty() ? dq : !pq.isEmpty() ? pq : h;
         if (!q.isEmpty()) info.add(q);
-        if (audio > 1 && !audioNow.isEmpty()) info.add(audioNow);   // only when there is a choice ("Audio 1" says nothing)
-        if (subDub().size() >= 2) info.add(sd);
+        if (langs && !sd.isEmpty()) info.add(sd);   // only when there is a choice ("Audio 1" says nothing)
         if (subsOn) info.add("CC " + textNow);
         if (!cur.isEmpty()) info.add(cur);
         if (sp != 1f) info.add(speedLabel(sp));
-        epLine.setText(String.join("  \u00B7  ", info));
-        epLine.setVisibility(info.isEmpty() ? View.GONE : View.VISIBLE);
-        ((ImageView) chipRotate.getChildAt(0)).setImageResource(landscape() ? R.drawable.ic_p_fullscreen_exit : R.drawable.ic_p_fullscreen);
-        show(chipRotate, !App.tv, App.t(landscape() ? R.string.player_portrait : R.string.player_full_screen));
+        lineText = String.join("  \u00B7  ", info);
+        showLine();
+        boolean full = App.mac ? pcFull : landscape();
+        ((ImageView) chipRotate.getChildAt(0)).setImageResource(full ? R.drawable.ic_p_fullscreen_exit : R.drawable.ic_p_fullscreen);
+        show(chipRotate, !App.tv || PC_CAN_FULL, App.t(!full ? R.string.player_full_screen : App.mac ? R.string.player_exit_full_screen : R.string.player_portrait));
+        show(chipHome, App.tv && !App.mac && getIntent().getBooleanExtra("adult", false), App.t(R.string.player_home));
+        downloadInMore = !App.tv && chipDownload.getVisibility() == View.VISIBLE;
+        if (downloadInMore) chipDownload.setVisibility(View.GONE);
         fitChips();
     }
 
@@ -1105,19 +1199,38 @@ public class PlayerActivity extends Activity {
         chipLayoutKey = key.toString();
         View had = getCurrentFocus();
         chipRow.removeAllViews();
+        for (int k = centerRow.getChildCount() - 1; k >= 0; k--) if ("gap".equals(centerRow.getChildAt(k).getTag())) centerRow.removeViewAt(k);
         int n = 0;
         for (LinearLayout c : chips) if (c.getVisibility() == View.VISIBLE) n++;
         int max = getResources().getDisplayMetrics().widthPixels - 2 * dp(24);
         int size = n == 0 ? dp(48) : Math.min(dp(48), max / n);
         // Left: what moves between videos (Previous, Next, Episodes or Channels). Right: how this one plays (quality, audio, subtitles, More...)
+        // A phone spreads them evenly over the width instead: the same gap before, between and after every button
+        boolean even = !App.tv;
         List<LinearLayout> order = new ArrayList<>(java.util.Arrays.asList(chipPrev, chipNext, chipEpisodes));
         for (LinearLayout c : chips) if (!order.contains(c)) order.add(c);
         for (int i = 0; i < order.size(); i++) {
             LinearLayout c = order.get(i);
             if (c.getParent() instanceof android.view.ViewGroup) ((android.view.ViewGroup) c.getParent()).removeView(c);
-            if (i == 3) chipRow.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1));   // the gap between the two groups
-            if (c.getVisibility() == View.VISIBLE) chipRow.addView(c, new LinearLayout.LayoutParams(size, size));
+            if (i == 3 && !even) chipRow.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1));   // the gap between the two groups
+            if (even && (c == chipPrev || c == chipNext)) {   // phone: Previous / Next go either side of -10, play, +10 in the middle
+                if (chipPrev.getVisibility() != View.VISIBLE && chipNext.getVisibility() != View.VISIBLE) continue;
+                View v = c;
+                if (c.getVisibility() != View.VISIBLE) { v = new View(this); v.setTag("gap"); }   // only one of them: an empty place keeps play centred
+                else {
+                    GradientDrawable disc = new GradientDrawable();
+                    disc.setShape(GradientDrawable.OVAL);
+                    disc.setColor(0x40000000);
+                    c.setBackground(disc);
+                }
+                centerRow.addView(v, c == chipPrev ? 0 : centerRow.getChildCount(), new LinearLayout.LayoutParams(dp(44), dp(44)));
+                continue;
+            }
+            if (c.getVisibility() != View.VISIBLE) continue;
+            if (even) chipRow.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1));
+            chipRow.addView(c, new LinearLayout.LayoutParams(size, size));
         }
+        if (even) chipRow.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1));
         if (had != null && chips.contains(had)) had.requestFocus();
     }
 
@@ -1165,6 +1278,53 @@ public class PlayerActivity extends Activity {
         });
     }
 
+    /** What the player downloads, with a video piece that came as a picture (Unpng) turned back into the stream; anything else passes as it is. */
+    static final class Unwrapped implements DataSource {
+        final DataSource up;
+        byte[] buf = new byte[0];   // the answer's first bytes, or the whole unpacked piece
+        int pos;
+        boolean whole;
+
+        Unwrapped(DataSource up) { this.up = up; }
+
+        @Override public long open(androidx.media3.datasource.DataSpec spec) throws IOException {
+            long length = up.open(spec);
+            byte[] head = new byte[Unpng.SIG.length];
+            int got = 0;
+            for (int r; got < head.length && (r = up.read(head, got, head.length - got)) > 0; ) got += r;
+            pos = 0;
+            whole = false;
+            buf = java.util.Arrays.copyOf(head, got);
+            if (!Unpng.png(head, got)) return length;
+            java.io.ByteArrayOutputStream all = new java.io.ByteArrayOutputStream(1 << 21);
+            all.write(head, 0, got);
+            byte[] chunk = new byte[1 << 16];
+            for (int r; all.size() < Unpng.MAX && (r = up.read(chunk, 0, chunk.length)) > 0; ) all.write(chunk, 0, r);
+            byte[] stream = Unpng.unwrap(all.toByteArray());
+            buf = stream != null ? stream : all.toByteArray();   // a real picture stays what it was
+            whole = true;
+            return buf.length;
+        }
+
+        @Override public int read(byte[] to, int offset, int length) throws IOException {
+            if (pos < buf.length) {
+                int n = Math.min(length, buf.length - pos);
+                System.arraycopy(buf, pos, to, offset, n);
+                pos += n;
+                return n;
+            }
+            return whole ? C.RESULT_END_OF_INPUT : up.read(to, offset, length);
+        }
+
+        @Override public void addTransferListener(androidx.media3.datasource.TransferListener l) { up.addTransferListener(l); }
+        @Override public android.net.Uri getUri() { return up.getUri(); }
+        @Override public Map<String, List<String>> getResponseHeaders() { return up.getResponseHeaders(); }
+        @Override public void close() throws IOException { buf = new byte[0]; up.close(); }
+    }
+
+    static final int RESULT_FAILED = RESULT_FIRST_USER;   // the player gave up on the stream (Back is RESULT_CANCELED)
+    static final int RESULT_SITE = RESULT_FIRST_USER + 1;   // the user turned AnantPlayer off here: the page's player carries on ("at" = ms)
+
     void startPlayer(String url) {
         if (player != null) { player.release(); player = null; }
         streamUrl = url;
@@ -1178,8 +1338,17 @@ public class PlayerActivity extends Activity {
                 if (k.equalsIgnoreCase("User-Agent")) ua = h.getString(k); else headers.put(k, h.getString(k));
             }
         } catch (Exception ignored) { }
+        streamUa = ua;
+        streamHeaders = headers;
+        streamUrl = url;
         DefaultHttpDataSource.Factory http = new DefaultHttpDataSource.Factory().setUserAgent(ua).setAllowCrossProtocolRedirects(true)
-            .setConnectTimeoutMs(App.tv ? 30000 : 15000).setReadTimeoutMs(App.tv ? 60000 : 30000).setDefaultRequestProperties(headers);
+            .setConnectTimeoutMs(App.tv ? 30000 : 15000).setReadTimeoutMs(App.tv ? 60000 : 30000).setDefaultRequestProperties(headers)
+            .setTransferListener(new androidx.media3.datasource.TransferListener() {   // counts the bytes for the speed under the spinner
+                @Override public void onTransferInitializing(DataSource src, androidx.media3.datasource.DataSpec spec, boolean net) { }
+                @Override public void onTransferStart(DataSource src, androidx.media3.datasource.DataSpec spec, boolean net) { }
+                @Override public void onBytesTransferred(DataSource src, androidx.media3.datasource.DataSpec spec, boolean net, int n) { netBytes.addAndGet(n); }
+                @Override public void onTransferEnd(DataSource src, androidx.media3.datasource.DataSpec spec, boolean net) { }
+            });
         // Direct signed streams need the page headers on every playlist/segment request, not only as factory defaults
         final Map<String, String> directHeaders = new HashMap<>(headers);
         if (getIntent().hasExtra("forceMime")) {
@@ -1194,7 +1363,8 @@ public class PlayerActivity extends Activity {
                 : CookieManager.getInstance().getCookie(spec.uri.toString());
             return cookie == null || cookie.isEmpty() ? resolved : resolved.withAdditionalHeaders(Collections.singletonMap("Cookie", cookie));
         });
-        DataSource.Factory data = new androidx.media3.datasource.DefaultDataSource.Factory(this, web);   // downloaded subtitles are local files
+        DataSource.Factory pieces = () -> new Unwrapped(web.createDataSource());
+        DataSource.Factory data = streamData = new androidx.media3.datasource.DefaultDataSource.Factory(this, pieces);   // downloaded subtitles are local files
 
         // IPTV passes its own media type ("" = let ExoPlayer read it off the URL); pages hand over HLS, DASH or a live FLV
         String mime = streamMime == null ? "" : streamMime;
@@ -1202,11 +1372,16 @@ public class PlayerActivity extends Activity {
         if (!mime.isEmpty()) item.setMimeType(mime);
         List<MediaItem.SubtitleConfiguration> subs = subList = new ArrayList<>();
         List<String> found = getIntent().getStringArrayListExtra("subs");
+        org.json.JSONObject labels;   // what the page called them ("English"), for the files read off the page
+        try { labels = new org.json.JSONObject(String.valueOf(getIntent().getStringExtra("subLabels"))); } catch (org.json.JSONException e) { labels = new org.json.JSONObject(); }
         for (int i = 0; found != null && i < found.size(); i++) {
-            String s = found.get(i);
+            String s = found.get(i), label = labels.optString(s);
+            String lang = SubFetch.fileLanguage(s);
+            if (lang == null && !label.isEmpty()) lang = SubFetch.fileLanguage("/" + label.replaceAll("[^A-Za-z]+", "-") + ".vtt");   // "English", "en"
             subs.add(new MediaItem.SubtitleConfiguration.Builder(Uri.parse(s))
                 .setMimeType(Sniffer.path(s).endsWith(".srt") ? MimeTypes.APPLICATION_SUBRIP : MimeTypes.TEXT_VTT)
-                .setLabel(App.t(R.string.player_subs_file, i + 1, fileName(s))).build());
+                .setLanguage(lang)   // so the Auto subtitles language finds the site's own file
+                .setLabel(label.isEmpty() ? App.t(R.string.player_subs_file, i + 1, fileName(s)) : label).build());
         }
         item.setSubtitleConfigurations(subs);
 
@@ -1240,22 +1415,35 @@ public class PlayerActivity extends Activity {
         // Its own audio session from the start, so the boosts attach to this video only (session 0 would be all of the phone's sound)
         player.setAudioSessionId(((AudioManager) getSystemService(AUDIO_SERVICE)).generateAudioSessionId());
         applyBoost(false);
+        ownAudio = getIntent().hasExtra("mime") ? null : History.card(History.list(), getIntent().getStringExtra("site"), getIntent().getStringExtra("pageTitle"), getIntent().getStringExtra("imdb"));
+        if (ownAudio != null && ownAudio.audio.isEmpty()) ownAudio = null;
         // Side-loaded subtitles stay off until picked on the Subtitles button. Audio: the language set in Settings or last picked on
         // the Audio button (a dub the stream offers), else the device's; "Original" keeps whatever the stream marks as its default.
         // Quality: Auto stops at what this device plays smoothly (maxHeight); a quality picked by hand is not limited
         player.setTrackSelectionParameters(player.getTrackSelectionParameters().buildUpon().setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
-            .setMaxVideoFrameRate(60).setPreferredAudioLanguages(audioLanguages()).setMaxVideoSize(Integer.MAX_VALUE, maxHeight(this)).build());
+            .setMaxVideoFrameRate(60).setPreferredAudioLanguages(firstAudio(ownAudio != null && !ownAudio.audioLang.isEmpty() ? ownAudio.audioLang : getIntent().getStringExtra("audio")))
+            .setMaxVideoSize(Integer.MAX_VALUE, maxHeight(this)).build());
         player.addAnalyticsListener(stats);
         player.addListener(new Player.Listener() {
             @Override public void onPlaybackStateChanged(int s) {
+                if (s == Player.STATE_READY && readyAt == 0 && !getIntent().hasExtra("mime")) WebActivity.pageOnly(streamUrl, false);   // it plays here after all
+                if (s == Player.STATE_READY && readyAt == 0 && !getIntent().hasExtra("mime") && !player.isCurrentMediaItemLive()) {   // a site's film or episode: it counts for that site (the title page lists the sites you use first)
+                    Intent in = getIntent();
+                    String named = in.getStringExtra("name");
+                    Sites.played(in.getStringExtra("siteUrl"), History.same(named != null && !named.isEmpty() && !named.equals("null") ? named : History.titleOf(String.valueOf(in.getStringExtra("pageTitle")), String.valueOf(in.getStringExtra("site")))));
+                }
                 if (s == Player.STATE_READY && readyAt == 0) readyAt = SystemClock.elapsedRealtime();
                 spinner.setVisibility(s == Player.STATE_BUFFERING ? View.VISIBLE : View.GONE);
+                App.main.removeCallbacks(speedTick);
+                speedAt = olderAt = 0;
+                speedLine.setVisibility(View.GONE);
+                if (s == Player.STATE_BUFFERING) App.main.post(speedTick);
                 if (s == Player.STATE_READY && getIntent().hasExtra("mime")) Iptv.played(channel());
                 if (s == Player.STATE_READY && !scrobbled && player.getPlayWhenReady()) { scrobbled = true; scrobble("start"); }
                 if (s == Player.STATE_READY && !subsTried) { subsTried = true; autoSubs(); loadSkips(); }
                 if (s == Player.STATE_ENDED) {
                     if (readyAt == 0 && !isFinishing()) {
-                        setResult(RESULT_SOURCE_RETRY);
+                        setResult(RESULT_FAILED);
                         finish();
                         return;
                     }
@@ -1275,7 +1463,8 @@ public class PlayerActivity extends Activity {
             @Override public void onIsPlayingChanged(boolean playing) {
                 update();
                 updatePip();
-                if (playing) hideAt = System.currentTimeMillis() + 3500; else showControls();
+                if (playing) hideAt = System.currentTimeMillis() + 3500;
+                else if (!player.getPlayWhenReady() || player.getPlaybackState() == Player.STATE_ENDED) showControls();   // paused, not the buffering after a seek
             }
 
             @Override public void onVideoSizeChanged(VideoSize v) {
@@ -1284,7 +1473,7 @@ public class PlayerActivity extends Activity {
                 fpsFrames = 0;
                 if (v.width > 0 && v.height > 0) {
                     float ratio = v.width * v.pixelWidthHeightRatio / v.height;
-                    if (Math.abs(ratio - videoRatio) > 0.01f) barX = barY = -1;   // another picture shape: other bars
+                    if (Math.abs(ratio - videoRatio) > 0.01f) { barX = barY = -1; edgeX = new BarEdge(); edgeY = new BarEdge(); exact = -1; exactTries = 0; barFrames = 0; startBars(); }   // another picture shape: other bars
                     videoRatio = ratio;
                 }
                 fit();
@@ -1292,7 +1481,7 @@ public class PlayerActivity extends Activity {
                 refreshChips();
             }
 
-            @Override public void onTracksChanged(Tracks t) { refreshChips(); }
+            @Override public void onTracksChanged(Tracks t) { restoreAudio(t); refreshChips(); }
 
             @Override public void onPlaybackParametersChanged(androidx.media3.common.PlaybackParameters p) { refreshChips(); }
 
@@ -1300,27 +1489,36 @@ public class PlayerActivity extends Activity {
 
             @Override public void onPlayerError(PlaybackException e) {
                 Log.w(TAG, "playback error", e);
+                boolean refused = false, expired = false;   // only the stream's own page can play it: the server said no to this player (401, 403), or what came is not video; expired: its signed address died (410, minted for another network address or out of time)
+                int status = 0;            // the server's answer, for the message: 403 (a token ran out) and 451 (blocked where you are) need different fixes
                 // which request failed and how: the answer's status, its address and what was sent with it
                 int response = 0;
                 for (Throwable c = e.getCause(); c != null; c = c.getCause()) {
                     if (c instanceof androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException) {
                         androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException r = (androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException) c;
                         response = r.responseCode;
+                        refused |= r.responseCode == 401 || r.responseCode == 403;
+                        expired |= r.responseCode == 410;
+                        status = r.responseCode;
                         Log.w(TAG, "FAILED " + r.responseCode + " " + r.dataSpec.uri + " sent " + r.dataSpec.httpRequestHeaders.keySet() + " + " + getIntent().getStringExtra("headers")
                             + " answer " + r.headerFields.get("content-type") + " server " + r.headerFields.get("server"));
                     } else if (c instanceof androidx.media3.datasource.HttpDataSource.HttpDataSourceException) {
                         Log.w(TAG, "FAILED " + c + " " + ((androidx.media3.datasource.HttpDataSource.HttpDataSourceException) c).dataSpec.uri);
-                    } else if (c instanceof androidx.media3.common.ParserException) Log.w(TAG, "FAILED parse " + c.getMessage() + " stream " + streamUrl);
+                    } else if (c instanceof androidx.media3.common.ParserException) {
+                        refused |= ((androidx.media3.common.ParserException) c).contentIsMalformed;
+                        Log.w(TAG, "FAILED parse " + c.getMessage() + " stream " + streamUrl);
+                    }
                 }
                 // A signed URL the CDN rejects cannot come back by asking for the same bytes: the page must issue a fresh one.
-                if (response == 401 || response == 403 || response == 404 || response == 410) {
-                    setResult(RESULT_SOURCE_RETRY);
+                if (!getIntent().hasExtra("mime") && (response == 401 || response == 403 || response == 404 || response == 410)) {
+                    setResult(RESULT_FAILED, new android.content.Intent().putExtra("refused", refused && readyAt == 0).putExtra("expired", expired && readyAt == 0));
                     finish();
                     return;
                 }
+                if (reconnect(e)) return;
                 // A slow TV can fail the first stream requests while the server/CDN is still warming up.
                 // Retry inside the player instead of dropping the viewer back to the feed.
-                if (!isFinishing() && streamRetries < 3) {
+                if (!getIntent().hasExtra("mime") && !isFinishing() && streamRetries < 3) {
                     streamRetries++;
                     Toast.makeText(PlayerActivity.this,
                         App.t(R.string.player_retrying, streamRetries, 3), Toast.LENGTH_SHORT).show();
@@ -1332,11 +1530,9 @@ public class PlayerActivity extends Activity {
                     return;
                 }
                 // a channel that fails once stays listed (a stream can be down for a while, or fail on this device only); only the background check hides one
-                Toast.makeText(PlayerActivity.this, App.t(getIntent().hasExtra("mime") ? R.string.player_channel_offline : R.string.player_cant_play, e.getErrorCodeName()),
+                Toast.makeText(PlayerActivity.this, App.t(getIntent().hasExtra("mime") ? R.string.player_channel_offline : R.string.player_cant_play, status > 0 ? "HTTP " + status : e.getErrorCodeName()),
                     Toast.LENGTH_LONG).show();
-                // A page hands over a signed stream URL. When it fails, a later click works because
-                // the page is asked again: tell the channel that instead of silently dropping to the feed.
-                setResult(RESULT_SOURCE_RETRY);
+                setResult(RESULT_FAILED, new android.content.Intent().putExtra("refused", refused && readyAt == 0).putExtra("expired", expired && readyAt == 0));
                 finish();
             }
         });
@@ -1344,11 +1540,11 @@ public class PlayerActivity extends Activity {
         // Where to start: a server switch from the Servers button, else where this title was last left on any site or server
         // (Continue watching), else where this very stream was left
         Long at = null;
-        if (!getIntent().hasExtra("mime")) {
+        if (!getIntent().hasExtra("mime") && !getIntent().getBooleanExtra("fromStart", false)) {   // Restart on the title page: from the beginning
             long saved = History.position(getIntent().getStringExtra("site"), getIntent().getStringExtra("pageTitle"), getIntent().getStringExtra("pageUrl"));
             if (saved > 0) at = saved;
         }
-        if (at == null) at = resume.get(base);
+        if (at == null && !getIntent().getBooleanExtra("fromStart", false)) at = resume.get(base);
         if (carryMs > 0 && SystemClock.elapsedRealtime() - carryAt < 45000) at = carryMs;
         carryMs = 0;
         if (qualityAt > 0) { at = qualityAt; qualityAt = 0; }
@@ -1374,6 +1570,23 @@ public class PlayerActivity extends Activity {
                 : i);
         }
         return out;
+    }
+
+    boolean pcFull;   // Mac, Windows: the window fills the screen for the player
+
+    /** A Mac or Windows runtime that has Android's desktop-window full screen call (Activity.requestFullscreenMode): the button shows. */
+    static final boolean PC_CAN_FULL = pcCanFull();
+    static boolean pcCanFull() {
+        if (App.mac) for (java.lang.reflect.Method m : android.app.Activity.class.getMethods()) if (m.getName().equals("requestFullscreenMode")) return true;
+        return false;
+    }
+
+    /** Mac and Windows: the window fills the whole screen (no title bar, Dock or taskbar) or goes back. */
+    void pcFullScreen(boolean on) {
+        requestFullscreenMode(on ? FULLSCREEN_MODE_REQUEST_ENTER : FULLSCREEN_MODE_REQUEST_EXIT, new android.os.OutcomeReceiver<Void, Throwable>() {
+            @Override public void onResult(Void v) { pcFull = on; if (!isDestroyed()) refreshChips(); }
+            @Override public void onError(Throwable t) { if (on) say(App.t(R.string.player_full_screen_failed)); }   // an older Mac runtime, which only answers no
+        });
     }
 
     boolean landscape() {
@@ -1409,7 +1622,8 @@ public class PlayerActivity extends Activity {
             vh = Math.round(w / r);
             if (vh > h) { vh = h; vw = Math.round(h * r); }
         }
-        if (zoom != 0) {
+        lightUp(w, h, vw, vh);
+        if (vw > w || vh > h) {
             // A SurfaceView bigger than the screen is squeezed back into it by some TVs (on a TCL, Crop looked just like Stretch): what reaches
             // past the edges is drawn on a TextureView, which is cut at the screen like any view, scaled about its middle
             useTexture(true);
@@ -1418,7 +1632,7 @@ public class PlayerActivity extends Activity {
             texture.setTransform(m);
             return;
         }
-        useTexture(false);   // Fit: the SurfaceView (the cheapest way to show video), never bigger than the screen
+        useTexture(false);   // Fit, and Stretch of a video without bars: the SurfaceView (the cheapest way to show video), never bigger than the screen
         FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) surface.getLayoutParams();
         if (lp.width == vw && lp.height == vh) return;
         surface.setLayoutParams(new FrameLayout.LayoutParams(vw, vh, Gravity.CENTER));
@@ -1434,52 +1648,243 @@ public class PlayerActivity extends Activity {
 
     float barX = -1, barY = -1;   // Fill and Stretch: the share of the picture, each side, that is black bars baked into the video (a wide film in a 16:9 frame); -1 = not measured
 
-    /** While Fill or Stretch is on: a small copy of the frame every 2 s, to find those bars. The smallest seen is kept, since a dark scene shows more black than there is. */
+    static boolean ambient() { return App.prefs.getBoolean("ambient", !App.lowRam()); }
+
+    int barFrames;   // frames the bars were measured on: the first few can be a logo on black, which looks like bars
+
+    /** Puts the ambient light around the picture (`vw` x `vh` in the middle of `w` x `h`), and over the black bars that are part of the video. */
+    void lightUp(int w, int h, int vw, int vh) {
+        boolean on = zoom == 0 && ambient() && !inPip;
+        glow.setVisibility(on ? View.VISIBLE : View.GONE);
+        if (!on) return;
+        float bx = bakedX() * vw, by = bakedY() * vh;
+        // A few pixels over the picture, on the sides that have a strip: its own edge is rounded, and often ends in a dark line.
+        // Bars measured to the line need none, the light's soft edge is enough
+        if (bx + (w - vw) / 2f > 2) bx += bakedX() == 0 ? 4 : feed == null && (exact < 0 || exactTall) ? 6 : 0;
+        if (by + (h - vh) / 2f > 2) by += bakedY() == 0 ? 4 : feed == null && (exact < 0 || !exactTall) ? 6 : 0;
+        glow.soft(exact >= 0 ? 1 : 2);
+        glow.place((w - vw) / 2f + bx, (h - vh) / 2f + by, (w + vw) / 2f - bx, (h + vh) / 2f - by);
+        if (!looping && glow.gap()) startBars();   // the picture no longer fills the screen (a phone turned upright)
+    }
+
+    float bakedX() { return barFrames < 10 || barX < 0.02f ? 0 : exact >= 0 && !exactTall ? exact : barX; }
+
+    float bakedY() { return barFrames < 10 || barY < 0.02f ? 0 : exact >= 0 && exactTall ? exact : Math.min(barY, 0.2f); }
+
+    float exact = -1, exactFor;   // the bars to the line, from one look at the picture itself, and what the many small readings said then
+    boolean exactTall, onEdge;   // above and below (or beside); the last reading showed the picture right up to the bars
+    int exactTries, exactOf;   // exactOf: the height of the quality it was seen in, the others can have other bars
+    long exactAt;
+
+    /** One look at the picture itself, every line of it, once the bars are known: the light then ends where the picture starts. True when it looked. */
+    boolean exact() {
+        boolean tall = bakedY() > 0;
+        long now = android.os.SystemClock.uptimeMillis();
+        int of = player.getVideoSize().height;
+        if (of != exactOf || exact >= 0 && Math.abs((exactTall ? barY : barX) - exactFor) > 0.006f) {   // another quality, or the bars changed
+            boolean had = exact >= 0;
+            exact = -1;
+            exactTries = 0;
+            exactAt = now + 1000;   // the first frames of the new one
+            exactOf = of;
+            if (had) fit();
+        }
+        if (exact >= 0 || exactTries >= 4 && slowReads() || now < exactAt || !onEdge || !tall && bakedX() == 0) return false;
+        if (zoom != 0 || onTexture || inPip || !player.isPlaying() || copying || busy() || controls.getVisibility() == View.VISIBLE || panel != null || !hasWindowFocus()) return false;
+        if (surface.getWidth() == 0 || !surface.getHolder().getSurface().isValid()) return false;
+        exactTries++;
+        exactAt = now + 10000;   // a TV needs 0.6 s for it on a 4K film: seldom
+        copying = true;
+        float about = tall ? barY : barX;
+        android.graphics.Bitmap b = android.graphics.Bitmap.createBitmap(tall ? 96 : 1920, tall ? 1080 : 96, android.graphics.Bitmap.Config.ARGB_8888);
+        android.view.Surface from = surface.getHolder().getSurface();
+        framesOn.post(() -> {
+            try {
+                android.view.PixelCopy.request(from, b, res -> {
+                    copying = false;
+                    if (res != android.view.PixelCopy.SUCCESS) return;
+                    int w = b.getWidth(), h = b.getHeight(), px[] = new int[w * h], lit[] = new int[tall ? h : w];
+                    b.getPixels(px, 0, w, 0, 0, w, h);
+                    for (int i = 0; i < px.length; i++) if (lit(px[i])) lit[tall ? i / w : i % w]++;
+                    float bar = BarEdge.exact(lit, 96, about);
+                    if (bar >= 0) runOnUiThread(() -> { if (exactOf != of) return; exact = bar; exactFor = about; exactTall = tall; fit(); });
+                }, framesOn);
+            } catch (RuntimeException e) { copying = false; }   // a protected video
+        });
+        return true;
+    }
+
+    /** Debug: where the light ends, in thousandths of the picture, and how that is known. */
+    String edge() { return Math.round((bakedY() > 0 ? bakedY() : bakedX()) * 1000) + (exact >= 0 ? " exact" : " about, " + exactTries + " looks"); }
+
+    static boolean lit(int p) { return (p >> 16 & 255) + (p >> 8 & 255) + (p & 255) > 3 * 28; }
+
+    /**
+     * A small copy of the frame, over and over: to find the bars (the smallest seen is kept, since a dark scene shows more black than there
+     * is), and four times a second for the ambient light's colors while there is a strip to light. It ends once the bars are known: a film
+     * that fills the screen costs nothing, and in Crop each copy holds up the picture for a moment.
+     */
     final Runnable barLoop = new Runnable() {
         @Override public void run() {
-            if (zoom == 0 || isFinishing()) return;
-            App.main.postDelayed(this, 2000);
-            if (player == null || !player.isPlaying()) return;
+            looping = !(isFinishing() || offScreen || (zoom == 0 ? !ambient() || barFrames >= 10 && !glow.gap() : barFrames >= 20 && barX <= 0 && barY <= 0));
+            if (looping && zoom != 0 && slowReads() && barFrames >= 20) looping = false;   // Crop: measured, and once is enough where it is dear
+            if (!looping) { dropFeed(); return; }
+            App.main.postDelayed(this, zoom == 0 ? glow.gap() ? READ_MS : barFrames < 10 ? 500 : 1000 : barFrames < 20 ? 2000 : 10000);   // bars found: seldom, a dark opening can look like them
+            if (frames == null) { frames = new android.os.HandlerThread("frames"); frames.start(); framesOn = new android.os.Handler(frames.getLooper()); }
+            boolean looked = player != null && exact();
+            if (player != null && slowReads()) { feed(); return; }
+            if (looked) return;
+            if (player == null || !player.isPlaying() || inPip) return;
+            long at = android.os.SystemClock.uptimeMillis();
+            menuUp = controls.getVisibility() == View.VISIBLE || panel != null || !hasWindowFocus();
+            if (copying || busy() || at < nextCopy) return;
             if (onTexture) {   // the frame as the decoder gave it (the view's scaling is not in it)
                 android.graphics.Bitmap b = texture.isAvailable() ? texture.getBitmap(160, 90) : null;
-                if (b != null) bars(b);
+                if (b != null) framesOn.post(() -> bars(b));
                 return;
             }
             if (surface.getWidth() == 0 || !surface.getHolder().getSurface().isValid()) return;
-            android.graphics.Bitmap bmp = android.graphics.Bitmap.createBitmap(160, 90, android.graphics.Bitmap.Config.ARGB_8888);
-            try {
-                android.view.PixelCopy.request(surface, bmp, res -> { if (res == android.view.PixelCopy.SUCCESS) bars(bmp); }, App.main);
-            } catch (RuntimeException ignored) { }   // a protected video cannot be copied: nothing to measure
+            if (frame == null) frame = android.graphics.Bitmap.createBitmap(192, 216, android.graphics.Bitmap.Config.ARGB_8888);   // tall: the usual bars are above and below
+            android.view.Surface from = surface.getHolder().getSurface();
+            int tall = player.getVideoSize().height;
+            copying = true;
+            framesOn.post(() -> {   // asked from the frames thread: up to Android 13 the asking thread waits for the copy
+                try {
+                    android.view.PixelCopy.request(from, frame, res -> {
+                        long now = android.os.SystemClock.uptimeMillis();
+                        copyMs = copyMs == 0 ? now - at : (copyMs * 3 + now - at) / 4;
+                        slow = now - at > 60 ? slow + 1 : 0;
+                        if (slow >= 2) slowHeight = Math.min(slowHeight, tall);
+                        nextCopy = at + copyGap();
+                        boolean ok = res == android.view.PixelCopy.SUCCESS;
+                        if (ok) {
+                            if (readAt > 0) readGap = readGap == 0 ? now - readAt : (readGap * 3 + now - readAt) / 4;
+                            readAt = now;
+                            bars(frame);
+                        } else failed++;
+                        copying = false;
+                    }, framesOn);
+                } catch (RuntimeException e) { copying = false; }   // a protected video cannot be copied: nothing to measure
+            });
+        }
+    };
+    android.os.HandlerThread frames;   // the copies are read here, not on the main thread: that would hold up the picture's controls
+    android.os.Handler framesOn;
+    volatile boolean copying;
+    volatile float copyMs;   // how long a read takes, about
+    volatile long nextCopy;
+    volatile float readGap;   // Debug: the time between two frames read, about
+    volatile int failed;
+    long readAt;
+    static final int READ_MS = 250;   // 4 a second, the colors glide between them: 12 a second made a TV stutter on 4K
+
+    DataSource.Factory streamData;
+    static volatile int slowHeight = Integer.MAX_VALUE;   // films this tall or taller take too long to read off this device's screen (found by trying)
+    int slow;   // slow reads in a row (the frames thread only)
+    GlowFeed feed;
+    volatile long filmLag;   // when the film's last frame is shown, less its place in the film (ms): with the light's own, how far apart the two really are
+    String feedFailed;   // the film whose small version did not play
+
+    boolean slowReads() { return player != null && player.getVideoSize().height >= slowHeight; }
+
+    /** The light's colors from the film's own small version, where a read off the screen is slow. Without a small version the strips stay black. */
+    void feed() {
+        MediaItem film = player.getCurrentMediaItem();
+        if (film == null || film.localConfiguration == null) return;
+        String uri = film.localConfiguration.uri.toString();
+        if (feed != null && (feed.failed || !feed.uri.equals(uri))) {
+            if (feed.failed) feedFailed = uri;
+            dropFeed();
+            fit();
+        }
+        boolean play = player.isPlaying() && !inPip;
+        if (feed != null) { feed.follow(player, filmLag, play); return; }
+        int low = Integer.MAX_VALUE;
+        for (Tracks.Group g : player.getCurrentTracks().getGroups()) if (g.getType() == C.TRACK_TYPE_VIDEO)
+            for (int i = 0; i < g.length; i++) if (g.getTrackFormat(i).height > 0) low = Math.min(low, g.getTrackFormat(i).height);
+        if (low > 720 || uri.equals(feedFailed) || player.isCurrentMediaItemLive()) { glow.off(); return; }
+        if (!play || player.getTotalBufferedDuration() < 10000) return;   // the film's own loading comes first
+        feed = new GlowFeed(this, streamData, film, low, player.getCurrentPosition(), framesOn, this::bars);
+        edgeX = new BarEdge();   // measured again, to the line
+        edgeY = new BarEdge();
+        fit();
+    }
+
+    void dropFeed() {
+        if (feed != null) feed.release();
+        feed = null;
+    }
+
+    volatile boolean menuUp;
+    long keyAt;
+
+    /** Reading a frame uses the thread that draws the controls: with a menu up it gets a tenth of its time at most. */
+    long copyGap() { return (long) (menuUp ? Math.max(READ_MS, copyMs * 10) : 0); }
+
+    /** The remote was pressed just now: no reads for a moment, the light only finishes its step. */
+    boolean busy() { return pending >= 0 || android.os.SystemClock.uptimeMillis() - keyAt < 400; }
+
+    android.graphics.Bitmap frame;
+    int[] copied;   // its pixels (the frames thread only)
+    long barAt;
+
+    /** The light moves to the new colors in small steps, 20 a second. */
+    final Runnable glowStep = new Runnable() {
+        @Override public void run() {
+            if (!offScreen && glow.getVisibility() == View.VISIBLE && glow.gap() && glow.step()) App.main.postDelayed(this, 50);
         }
     };
 
-    void bars(android.graphics.Bitmap b) {
-        int w = b.getWidth(), h = b.getHeight();
-        int[] px = new int[w * h], rows = new int[h], cols = new int[w];
-        b.getPixels(px, 0, w, 0, 0, w, h);
-        for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) {
-            int p = px[y * w + x];
-            if ((p >> 16 & 255) + (p >> 8 & 255) + (p & 255) > 3 * 28) { rows[y]++; cols[x]++; }
-        }
-        float ny = bar(rows, w), nx = bar(cols, h);   // a few lit pixels (a logo, noise) do not count as picture
-        float oy = barY, ox = barX;
-        if (ny >= 0) barY = barY < 0 ? ny : Math.min(barY, ny);
-        if (nx >= 0) barX = barX < 0 ? nx : Math.min(barX, nx);
-        if (Math.abs(barY - oy) > 0.004f || Math.abs(barX - ox) > 0.004f) fit();
+    boolean looping;
+
+    void startBars() {
+        looping = true;
+        App.main.removeCallbacks(barLoop);
+        App.main.post(barLoop);   // it stops by itself when nothing needs it
     }
 
-    /** The bars at the ends of one axis as a share of it, when they match (real bars do; a dark scene rarely does); -1 when they do not or there is no picture. `lit` = lit pixels per line, `len` = a line's pixels. */
-    static float bar(int[] lit, int len) {
-        int n = lit.length, min = Math.max(2, len * 3 / 100), a = 0, z = 0;
-        while (a < n && lit[a] < min) a++;
-        while (z < n && lit[n - 1 - z] < min) z++;
-        if (a >= n || Math.abs(a - z) > n * 3 / 100) return -1;
-        return Math.min(0.3f, Math.min(a, z) == 0 ? 0 : Math.min(a, z) / (float) n + 0.004f);   // a hair more, so no sliver of the bar is left
+    /** Off the main thread: a frame's black bars, and the colors of the ambient light around it. */
+    void bars(android.graphics.Bitmap b) {
+        int w = b.getWidth(), h = b.getHeight();
+        if (copied == null || copied.length != w * h) copied = new int[w * h];
+        b.getPixels(copied, 0, w, 0, 0, w, h);
+        bars(copied, w, h);
+    }
+
+    void bars(int[] px, int w, int h) {
+        int[] rows = new int[h], cols = new int[w];
+        for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) {
+            if (lit(px[y * w + x])) { rows[y]++; cols[x]++; }
+        }
+        bars(px, w, h, BarEdge.of(cols, h), BarEdge.of(rows, w));   // a few lit pixels (a logo, noise) do not count as picture
+    }
+
+    BarEdge edgeX = new BarEdge(), edgeY = new BarEdge();
+
+    void bars(int[] px, int w, int h, float nx, float ny) {
+        float[][] colors = glow.gap() ? Glow.colors(px, w, h, bakedX(), bakedY()) : null;
+        runOnUiThread(() -> {
+            float oy = barY, ox = barX;
+            long at = android.os.SystemClock.uptimeMillis();
+            boolean trust = false;
+            if (at - barAt >= 240) {
+                barAt = at;
+                if (ny >= 0) barY = edgeY.see(ny);
+                if (nx >= 0) barX = edgeX.see(nx);
+                trust = (ny >= 0 || nx >= 0) && ++barFrames == 10;
+            }
+            onEdge = barY >= 0.02f ? Math.abs(ny - barY) < 0.0022f : Math.abs(nx - barX) < 0.0022f;
+            if (Math.abs(barY - oy) > 0.0004f || Math.abs(barX - ox) > 0.0004f || trust) fit();
+            if (colors == null || glow.getVisibility() != View.VISIBLE || !glow.gap()) return;
+            glow.go(colors);
+            App.main.removeCallbacks(glowStep);
+            App.main.post(glowStep);
+        });
     }
 
     void cycleZoom() {
         zoom = (zoom + 1) % ZOOMS.length;
-        if (zoom != 0) { App.main.removeCallbacks(barLoop); App.main.post(barLoop); }   // it stops by itself once Fit is back
+        startBars();
         fit();
         say(App.t(R.string.player_zoom_say, App.t(ZOOMS[zoom])));
         refreshChips();
@@ -1502,8 +1907,8 @@ public class PlayerActivity extends Activity {
         pending = Math.max(0, dur == C.TIME_UNSET ? to : Math.min(to, dur - 1000));
         App.main.removeCallbacks(commit);
         App.main.postDelayed(commit, 400);
-        say(clock(pending));
-        showControls();
+        say(clock(pending) + (dur == C.TIME_UNSET ? "" : " / " + clock(dur)));   // the time alone, the controls stay away
+        if (controls.getVisibility() == View.VISIBLE) update();
     }
 
     final Runnable commit = this::commitSeek;
@@ -1512,7 +1917,38 @@ public class PlayerActivity extends Activity {
         App.main.removeCallbacks(commit);
         if (pending >= 0 && player != null) player.seekTo(pending);
         pending = -1;
-        update();
+        if (player != null && player.getPlayWhenReady() && controls.getVisibility() == View.VISIBLE) hideControls();   // straight back to the picture; paused, they stay
+        else update();
+    }
+
+    static final long[] RETRY_WAIT = {2000, 4000, 8000, 15000, 30000};
+    int retries;          // reconnects since the stream last played for a while
+    long lastRetryAt;
+
+    /**
+     * A TV channel that stops (its link's token ran out after some minutes: "bad HTTP status", or the stream fell behind its live
+     * window) is opened again from the channel's own link, at the live edge, without leaving the player. Five tries, waiting longer
+     * each time; two quiet minutes after a reconnect start the count over, so a channel that drops every few minutes keeps going.
+     */
+    boolean reconnect(PlaybackException e) {
+        boolean behind = e.errorCode == PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW;
+        if (!getIntent().hasExtra("mime") && !behind) return false;   // a site's stream: its page decides (it falls back to the site's player)
+        if (readyAt == 0 && !behind) return false;   // refused from the start (region, dead link): no use asking again
+        long now = SystemClock.elapsedRealtime();
+        if (now - lastRetryAt > 120000) retries = 0;
+        if (retries >= RETRY_WAIT.length || isFinishing()) return false;
+        long wait = behind ? 0 : RETRY_WAIT[retries];
+        retries++;
+        lastRetryAt = now + wait;
+        say(App.t(R.string.player_reconnecting, retries, RETRY_WAIT.length), wait + 3000);
+        App.main.postDelayed(() -> {
+            if (isFinishing() || player == null) return;
+            if (behind) player.seekToDefaultPosition();
+            else player.setMediaItem(mediaItem.build());   // the channel's own link: a fresh token, the live edge
+            player.prepare();
+            player.play();
+        }, wait);
+        return true;
     }
 
     void say(String s) {
@@ -1543,8 +1979,21 @@ public class PlayerActivity extends Activity {
         controls.setVisibility(View.GONE);
     }
 
+    String lineText = "";
+
+    /** The line under the title: what is picked, and when the video will be over (from where it is now, at the speed it plays). */
+    void showLine() {
+        long dur = player.getDuration(), pos = pending >= 0 ? pending : player.getCurrentPosition();
+        String end = dur == C.TIME_UNSET || dur < 60000 || player.isCurrentMediaItemLive() ? "" : App.t(R.string.player_ends_at,
+            android.text.format.DateFormat.getTimeFormat(this).format(new java.util.Date(System.currentTimeMillis() + (long) (Math.max(0, dur - pos) / player.getPlaybackParameters().speed))));
+        String line = lineText.isEmpty() || end.isEmpty() ? lineText + end : lineText + "  \u00B7  " + end;
+        if (!line.contentEquals(epLine.getText())) epLine.setText(line);
+        epLine.setVisibility(line.isEmpty() ? View.GONE : View.VISIBLE);
+    }
+
     void update() {
         if (player == null) return;
+        if (controls.getVisibility() == View.VISIBLE) showLine();
         boolean playing = player.getPlayWhenReady() && player.getPlaybackState() != Player.STATE_ENDED;
         playPause.setImageResource(playing ? R.drawable.ic_p_pause : R.drawable.ic_p_play);
         long dur = player.getDuration(), pos = pending >= 0 ? pending : player.getCurrentPosition();
@@ -1572,6 +2021,7 @@ public class PlayerActivity extends Activity {
     }
 
     @Override public boolean dispatchKeyEvent(KeyEvent e) {
+        keyAt = android.os.SystemClock.uptimeMillis();
         if (Home.holdBack(this, e)) return true;
         if (player == null) return super.dispatchKeyEvent(e);
         if (panel != null) {   // the Episodes list: normal focus keys, Back closes it
@@ -1759,6 +2209,11 @@ public class PlayerActivity extends Activity {
     }
 
     void pickTrack(Tracks tracks, int type, String name, boolean canOff) {
+        pickTrack(tracks, type, name, canOff, null);
+    }
+
+    /** `more`: rows after the stream's own tracks, the page's other languages (label -> key), picked like Sub / Dub (the page reloads). */
+    void pickTrack(Tracks tracks, int type, String name, boolean canOff, Map<String, String> more) {
         List<String> labels = new ArrayList<>(), plain = new ArrayList<>(), langs = new ArrayList<>();   // plain, langs: the same rows without the check mark, for remembering the pick
         List<Integer> nums = new ArrayList<>();
         List<TrackSelectionOverride> picks = new ArrayList<>();
@@ -1778,14 +2233,21 @@ public class PlayerActivity extends Activity {
                 nums.add(n);
             }
         }
+        int moreAt = labels.size();
+        List<String> moreLabels = more == null ? new ArrayList<>() : new ArrayList<>(more.keySet());
+        labels.addAll(moreLabels);
         boolean search = type == C.TRACK_TYPE_TEXT && canSearchSubs();
         if (!search && (labels.isEmpty() || (canOff && labels.size() == 1))) { say(App.t(type == C.TRACK_TYPE_TEXT ? R.string.player_no_subs : R.string.player_no_audio)); return; }
         int searchAt = search ? labels.size() : -1;
         if (search) labels.add(App.t(R.string.player_search_subs));
+        int syncAt = type == C.TRACK_TYPE_TEXT && syncCues != null ? labels.size() : -1;
+        if (syncAt >= 0) labels.add(App.t(R.string.player_subs_sync));
         int positionAt = type == C.TRACK_TYPE_TEXT ? labels.size() : -1;
         if (positionAt >= 0) labels.add(App.t(R.string.home_tab_settings));   // size, position, color, background, timing
         sheet(name, labels.toArray(new String[0]), (d, i) -> {
+            if (i >= moreAt && i < moreAt + moreLabels.size()) { String l = moreLabels.get(i - moreAt); switchSubDub(l, more.get(l)); return; }
             if (i == searchAt) { searchSubs(); return; }
+            if (i == syncAt) { syncNow(); return; }
             if (i == positionAt) { subtitleStyle(); return; }
             // Off keeps a file or track picked before from coming back; a track of the stream replaces a file; either way the next resume does the same
             if (type == C.TRACK_TYPE_TEXT) subtitleRequest++;
@@ -1796,12 +2258,42 @@ public class PlayerActivity extends Activity {
             androidx.media3.common.TrackSelectionParameters.Builder b = player.getTrackSelectionParameters().buildUpon().clearOverridesOfType(type);
             if (picks.get(i) == null) b.setTrackTypeDisabled(type, true); else b.setTrackTypeDisabled(type, false).addOverride(picks.get(i));
             player.setTrackSelectionParameters(b.build());
+            if (type == C.TRACK_TYPE_TEXT) syncFor(picks.get(i) == null ? null : picks.get(i).mediaTrackGroup.getFormat(picks.get(i).trackIndices.get(0)));
             // A language picked for the audio becomes the one every next video starts in, when it has it
             if (type == C.TRACK_TYPE_AUDIO && picks.get(i) != null) {
-                String lang = picks.get(i).mediaTrackGroup.getFormat(picks.get(i).trackIndices.get(0)).language;
-                if (lang != null && !lang.isEmpty() && !lang.equals("und")) App.prefs.edit().putString("audioLang", lang).apply();
+                String lang = langs.get(i).equals("und") ? "" : langs.get(i), called = lang.isEmpty() ? plain.get(i) : new Locale(lang).getDisplayLanguage(Locale.ENGLISH);
+                if (!lang.isEmpty()) App.prefs.edit().putString("audioLang", lang).apply();
+                keepAudio(called, lang);
+                if (WebActivity.active != null) WebActivity.active.trackPicked(called);
             }
         });
+    }
+
+    History.Entry ownAudio;   // this title's card, when a language was picked for it before; null once it was looked at
+
+    void keepAudio(String label, String lang) {
+        savePosition();   // makes the title's card when it has none yet (it comes after 10 s of play)
+        Intent in = getIntent();
+        History.saveAudio(in.getStringExtra("site"), in.getStringExtra("pageTitle"), in.getStringExtra("imdb"), label, lang);
+    }
+
+    /** At the start: the track picked for this title before, when only its name tells it apart (a stream that gives its tracks no language code). */
+    void restoreAudio(Tracks tracks) {
+        if (ownAudio == null || !tracks.containsType(C.TRACK_TYPE_AUDIO)) return;
+        History.Entry own = ownAudio;
+        ownAudio = null;
+        if (!own.audioLang.isEmpty()) return;   // the player started in it by its code
+        int n = 0;
+        for (Tracks.Group g : tracks.getGroups()) {
+            if (g.getType() != C.TRACK_TYPE_AUDIO) continue;
+            for (int t = 0; t < g.length; t++) {
+                if (!g.isTrackSupported(t)) continue;
+                if (!labelOf(g.getTrackFormat(t), R.string.player_audio_n, ++n).equalsIgnoreCase(own.audio)) continue;
+                if (!g.isTrackSelected(t)) player.setTrackSelectionParameters(player.getTrackSelectionParameters().buildUpon()
+                    .clearOverridesOfType(C.TRACK_TYPE_AUDIO).addOverride(new TrackSelectionOverride(g.getMediaTrackGroup(), t)).build());
+                return;
+            }
+        }
     }
 
     // ---- seasons and episodes ----
@@ -1941,9 +2433,7 @@ public class PlayerActivity extends Activity {
         List<String> labels = new ArrayList<>();
         List<Runnable> acts = new ArrayList<>();
         List<Integer> icons = new ArrayList<>();
-        labels.add(App.t(R.string.player_speed_now, speedLabel(player.getPlaybackParameters().speed)));
-        acts.add(this::pickSpeed);
-        icons.add(R.drawable.ic_p_speed);
+        if (downloadInMore) { labels.add(App.t(R.string.player_download)); acts.add(this::confirmDownload); icons.add(R.drawable.ic_download); }
         icons.add(R.drawable.ic_p_volume);
         labels.add(App.t(R.string.player_sound_boost_now, boostLabel(boost), voice == 0 ? App.t(R.string.player_off) : String.valueOf(voice)));
         acts.add(() -> audioPanel(this, () -> boost, v -> { boost = v; applyBoost(true); refreshChips(); }, () -> voice, v -> { voice = v; applyBoost(true); }, () -> { }));
@@ -1952,9 +2442,25 @@ public class PlayerActivity extends Activity {
             acts.add(() -> startActivity(new android.content.Intent(this, DownloadsActivity.class)));
             icons.add(R.drawable.ic_download);
         }
+        String imdb = getIntent().getStringExtra("imdb");
+        if (imdb != null && imdb.startsWith("tt") && !getIntent().hasExtra("mime")) {
+            labels.add(App.t(R.string.player_more_like));
+            acts.add(this::moreShelf);
+            icons.add(R.drawable.ic_sparkle);
+        }
         labels.add(App.t(R.string.player_zoom_now, App.t(ZOOMS[zoom])));
         acts.add(this::cycleZoom);
         icons.add(R.drawable.ic_p_zoom);
+        if (zoom == 0) {
+            labels.add(App.t(R.string.player_ambient_now, App.t(ambient() ? R.string.player_on : R.string.player_off)));
+            acts.add(() -> { App.prefs.edit().putBoolean("ambient", !ambient()).apply(); fit(); startBars(); });
+            icons.add(R.drawable.ic_p_sun);
+            if (feed != null) {
+                labels.add(App.t(R.string.player_light_timing) + ": " + Subs.lightLabel());
+                acts.add(() -> Subs.lightPanel(this));
+                icons.add(R.drawable.ic_p_sun);
+            }
+        }
         labels.add(App.t(R.string.player_debug_now, App.t(debugOn ? R.string.player_on : R.string.player_off)));
         acts.add(() -> setDebug(!debugOn));
         icons.add(R.drawable.ic_info);
@@ -1963,8 +2469,18 @@ public class PlayerActivity extends Activity {
             acts.add(() -> { player.seekTo(0); player.play(); say(App.t(R.string.player_from_start)); });
             icons.add(R.drawable.ic_p_restart);
         }
+        if (!getIntent().hasExtra("mime") && getIntent().hasExtra("pageUrl") && WebActivity.active != null) {   // came from a site's page
+            labels.add(App.t(R.string.player_site_player));
+            acts.add(() -> {
+                WebActivity.setPlayerMode("off");
+                Toast.makeText(this, App.t(R.string.player_site_player_toast), Toast.LENGTH_LONG).show();
+                setResult(RESULT_SITE, new android.content.Intent().putExtra("at", player.isCurrentMediaItemLive() ? 0 : player.getCurrentPosition()));
+                finish();
+            });
+            icons.add(R.drawable.ic_language);
+        }
         labels.add(App.t(R.string.player_home));
-        acts.add(() -> Home.goHome(this));
+        acts.add(() -> { if (getIntent().getBooleanExtra("adult", false)) Home.goMature(this); else Home.goHome(this); });
         icons.add(R.drawable.ic_p_home);
         int[] ids = new int[icons.size()];
         for (int i = 0; i < ids.length; i++) ids[i] = icons.get(i);
@@ -2228,35 +2744,60 @@ public class PlayerActivity extends Activity {
         return out;
     }
 
-    /** The Sub / Dub playing: the page's selected one, else the one picked for this site before, else Sub. */
+    /** The page's languages other than the one playing (its tracks are listed instead); null on anime or with none. */
+    Map<String, String> otherPageLanguages() {
+        if (animePage()) return null;
+        Map<String, String> m = subDub();
+        m.remove(subDubNow());
+        // nor the ones the stream has as tracks under the same name (the site lists the stream's own languages too)
+        for (Tracks.Group g : player.getCurrentTracks().getGroups()) if (g.getType() == C.TRACK_TYPE_AUDIO)
+            for (int i = 0; i < g.length; i++) {
+                androidx.media3.common.Format f = g.getTrackFormat(i);
+                m.keySet().removeIf(k -> k.equalsIgnoreCase(String.valueOf(f.label)) || k.equalsIgnoreCase(labelOf(f, R.string.player_audio_n, 0)));
+            }
+        return m.isEmpty() ? null : m;
+    }
+
+    /** Sub / Dub is for anime: the title is anime, or (a site opened on its own) the site is in the Anime row. */
+    boolean animePage() {
+        WebActivity page = WebActivity.active;
+        if (page == null) return false;
+        if (page.show != null) return page.show.anime;
+        List<Sites.Site> row = Sites.load().get(Cats.ANIME);
+        return row != null && Sites.has(row, page.siteUrl);
+    }
+
+    /** The Sub / Dub (or language) playing: the page's selected one, else the one picked for this site before, else Sub (anime) or the page's first. */
     String subDubNow() {
         WebActivity page = WebActivity.active;
         if (page == null) return "";
         for (String[] v : page.audios.values()) if (!v[1].isEmpty()) return v[0];
         String want = App.prefs.getString("siteAudio:" + page.siteKey(), "");
-        return want.isEmpty() ? "Sub" : want;
+        // the one picked on this site before only counts when this page offers it (else the badge said HIN on a page without Hindi)
+        boolean offered = page.audios.isEmpty();
+        for (String[] v : page.audios.values()) offered |= v[0].equalsIgnoreCase(want);
+        if (!offered) want = "";
+        if (!want.isEmpty() || animePage()) return want.isEmpty() ? "Sub" : want;
+        for (String[] v : page.audios.values()) return v[0];
+        return "";
     }
 
-    /** One tap switches between two (Sub, Dub); more than two (Sub, Dub, Hindi) are listed. */
+    /** The list to pick from (Sub, Dub; English, Hindi...), the one playing ticked; also when there are only two. */
     void pickSubDub() {
         Map<String, String> m = subDub();
         if (m.size() < 2) return;
         List<String> labels = new ArrayList<>(m.keySet());
         String now = subDubNow();
-        if (labels.size() == 2) {
-            String other = labels.get(labels.get(0).equalsIgnoreCase(now) ? 1 : 0);
-            switchSubDub(other, m.get(other));
-            return;
-        }
         List<String> shown = new ArrayList<>();
         for (String l : labels) shown.add(l + (l.equalsIgnoreCase(now) ? "  \u2713" : ""));
-        sheet(App.t(R.string.player_sub_dub, now), shown.toArray(new String[0]), (d, i) -> switchSubDub(labels.get(i), m.get(labels.get(i))));
+        sheet(App.t(animePage() ? R.string.player_sub_dub : R.string.player_audio_now, now), shown.toArray(new String[0]), (d, i) -> switchSubDub(labels.get(i), m.get(labels.get(i))));
     }
 
     void switchSubDub(String label, String key) {
         WebActivity page = WebActivity.active;
         if (page == null) return;
         page.rememberAudio(label);
+        keepAudio(label, "");
         carryMs = player.getCurrentPosition();   // the same episode in the other language: carry on from here
         carryAt = SystemClock.elapsedRealtime();
         if (!key.isEmpty()) {
@@ -2311,7 +2852,7 @@ public class PlayerActivity extends Activity {
     void pickRelease(String lang, List<Subs.Sub> found) {
         List<Subs.Sub> files = found.subList(0, Math.min(60, found.size()));
         List<String> names = new ArrayList<>();
-        for (Subs.Sub f : files) names.add(f.release + (f.hearingImpaired ? "  \u00B7  CC" : "") + (f.source.equals("OpenSubtitles") ? "" : "  \u00B7  " + f.source));
+        for (Subs.Sub f : files) names.add(f.release + (f.hearingImpaired ? "  \u00B7  CC" : "") + (f.ai ? "  \u00B7  AI" : "") + (f.source.equals("OpenSubtitles") ? "" : "  \u00B7  " + f.source));
         sheet(App.t(R.string.player_pick_release, Subs.language(lang)), names.toArray(new String[0]), (d, j) -> {
                 for (String k : subKeys(false)) { Subs.remember(k, files.get(j)); Subs.rememberTrack(k, null, "", 0); }   // the file replaces a track picked before
                 addSubtitle(files.get(j));
@@ -2354,6 +2895,7 @@ public class PlayerActivity extends Activity {
         player.setTrackSelectionParameters(player.getTrackSelectionParameters().buildUpon().setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
             .clearOverridesOfType(C.TRACK_TYPE_TEXT).addOverride(new TrackSelectionOverride(best.getMediaTrackGroup(), bestT)).build());
         say(App.t(R.string.player_subs_lang, labelOf(best.getTrackFormat(bestT), R.string.player_subs_n, n)));
+        syncFor(best.getTrackFormat(bestT));
         return true;
     }
 
@@ -2497,8 +3039,26 @@ public class PlayerActivity extends Activity {
     void showSubtitle(Subs.Sub sub, SubFetch.Fetched f) {
         String mime = f.ext.equals("vtt") ? MimeTypes.TEXT_VTT : f.ext.equals("srt") ? MimeTypes.APPLICATION_SUBRIP : MimeTypes.TEXT_SSA;
         subList.removeIf(c -> "opensubtitles".equals(c.id));
-        subList.add(new MediaItem.SubtitleConfiguration.Builder(Uri.fromFile(f.file)).setId("opensubtitles").setMimeType(mime)
-            .setLanguage(sub.lang).setLabel(Subs.language(sub.lang) + " (" + sub.source + ")").setSelectionFlags(C.SELECTION_FLAG_DEFAULT).build());
+        MediaItem.SubtitleConfiguration conf = new MediaItem.SubtitleConfiguration.Builder(Uri.fromFile(f.file)).setId("opensubtitles").setMimeType(mime)
+            .setLanguage(sub.lang).setLabel(Subs.language(sub.lang) + " (" + sub.source + ")").setSelectionFlags(C.SELECTION_FLAG_DEFAULT).build();
+        for (int i = 0; i < subList.size(); i++) subList.set(i, subList.get(i).buildUpon().setSelectionFlags(0).build());   // this one comes on
+        subList.add(conf);
+        reloadSubtitles();
+        say(App.t(R.string.player_subs_lang, Subs.language(sub.lang)));
+        pickedSubUrl = sub.url;
+        startSync(conf);
+    }
+
+    String pickedSubUrl;   // the address of the file picked from a subtitle source (what its timing is kept under)
+    String syncId;         // the file being lined up: its timing is kept for this video under this
+
+    /** Keeps the timing now (auto-sync's or yours) for this video and file. */
+    void saveTiming() {
+        if (syncId != null) Subs.rememberTiming(subKeys(false), syncId, Subs.delayMs, syncRate);
+    }
+
+    /** Puts the subtitle list in the stream and restarts it at the same spot; the file marked default comes on. */
+    void reloadSubtitles() {
         mediaItem.setSubtitleConfigurations(subList);
         long pos = player.getCurrentPosition();
         boolean playing = player.getPlayWhenReady();
@@ -2506,42 +3066,247 @@ public class PlayerActivity extends Activity {
         player.setMediaItem(mediaItem.build(), pos);
         player.prepare();
         player.setPlayWhenReady(playing);
-        say(App.t(R.string.player_subs_lang, Subs.language(sub.lang)));
-        // Auto-sync: once enough has played, line the file up with the speech (a release with a recap is often minutes off)
-        syncCues = null;
-        syncTries = 0;
-        syncSet = Subs.delayMs;
-        App.io.execute(() -> {
-            try {
-                List<long[]> cues = SubSync.cues(f.file);
-                runOnUiThread(() -> syncCues = cues);
-            } catch (java.io.IOException ignored) { }
-        });
-        App.main.removeCallbacks(syncCheck);
-        App.main.postDelayed(syncCheck, 45000);
     }
 
-    /** Every 45 s (8 times at most) until the file is lined up with the speech, unless you set the timing yourself. */
+    // ---- Auto-sync: the subtitle file shown (ours or the page's) is lined up with the speech; a release with a recap is minutes off, a 25 fps one drifts ----
+
+    MediaItem.SubtitleConfiguration syncConf;   // the file being lined up
+    String syncText;                             // its text as it came, for a copy stretched to another frame rate
+    double syncRate = 1;                         // the frame rate fix shown now (1 = none)
+    boolean syncFixed, syncLoud;                 // lined up once; you asked (Sync to audio): say what happens, also when it can't
+
+    /** The subtitle track picked (null = Off): a file, ours or the page's, gets lined up with the speech; the stream's own track stops it. */
+    void syncFor(androidx.media3.common.Format f) {
+        MediaItem.SubtitleConfiguration on = null;
+        for (MediaItem.SubtitleConfiguration c : subList) if (f != null && c.label != null && c.label.equals(f.label)) on = c;
+        if (on == null) { syncConf = null; syncCues = null; App.main.removeCallbacks(syncCheck); }
+        else if (on != syncConf) startSync(on);
+    }
+
+    void startSync(MediaItem.SubtitleConfiguration conf) {
+        syncConf = conf;
+        syncCues = null;
+        scanMeter = null;
+        syncRate = 1;
+        syncTries = 0;
+        syncFixed = false;
+        syncSeen = null;
+        syncId = "opensubtitles".equals(conf.id) && pickedSubUrl != null ? pickedSubUrl : String.valueOf(conf.uri);
+        JSONObject kept = syncLoud ? null : Subs.rememberedTiming(subKeys(true), syncId);   // Sync to audio asks for a fresh one
+        if (kept != null) {
+            long delay = kept.optLong("delay");
+            if (Math.abs(delay - Subs.delayMs) > 5000) App.main.post(() -> { if (player != null) player.seekTo(player.getCurrentPosition()); });   // the track picks up its new place
+            Subs.delayMs = delay;
+        } else say(App.t(R.string.player_subs_syncing));
+        syncSet = Subs.delayMs;
+        App.main.removeCallbacks(syncCheck);
+        App.io.execute(() -> {
+            try {
+                String text = subtitleText(conf.uri);
+                List<long[]> cues = SubSync.cues(text);
+                runOnUiThread(() -> {
+                    if (syncConf != conf || cues.isEmpty()) return;
+                    syncText = text;
+                    syncCues = cues;
+                    if (kept != null) {   // lined up before: as it was, no new sync (a stretched file is stretched again)
+                        syncFixed = true;
+                        double rate = kept.optDouble("rate", 1);
+                        if (rate != 1) stretchSubtitle(new SubSync.Fit(Subs.delayMs, rate, 0));   // says "synced" itself when the copy is on
+                        else say(App.t(R.string.player_subs_synced, syncLabel()));
+                        return;
+                    }
+                    App.main.postDelayed(syncCheck, syncLoud ? 0 : 20000);
+                    scanAhead(conf, cues);
+                });
+            } catch (java.io.IOException e) {
+                Log.w("SubSync", "can't read " + conf.uri + ": " + e.getMessage());
+            }
+        });
+    }
+
+    Map<String, String> streamHeaders = new HashMap<>();
+    String streamUa = "", streamUrl = "";
+    SpeechMeter scanMeter;   // the sound fetched ahead for the file being lined up (AudioScan), merged with what has played
+
+    /** Fetches and measures 2.5 minutes of sound around the densest dialogue of the next 15 minutes, as fast as it comes; checks at once when done. */
+    void scanAhead(MediaItem.SubtitleConfiguration conf, List<long[]> cues) {
+        if (player == null || player.isCurrentMediaItemLive() || getIntent().hasExtra("mime")) return;   // live: nothing ahead to fetch
+        long from = AudioScan.densest(cues, Math.max(0, player.getCurrentPosition() - 30000));
+        SpeechMeter m = scanMeter = new SpeechMeter();
+        String url = streamUrl;
+        Map<String, String> h = new HashMap<>(streamHeaders);
+        h.put("User-Agent", streamUa);   // the way the player asks, its User-Agent too: a CDN that refuses Java's own would refuse the scan
+        String headers = new JSONObject(h).toString();
+        boolean dash = getIntent().getBooleanExtra("dash", false);
+        App.io.execute(() -> {
+            long t0 = android.os.SystemClock.elapsedRealtime();
+            boolean ok = AudioScan.scan(url, headers, dash, Math.max(0, from - 20000), from + 130000, m, () -> syncConf != conf || isFinishing());
+            Log.i("SubSync", "scan " + (ok ? "done" : "not possible") + " in " + (android.os.SystemClock.elapsedRealtime() - t0) + " ms, from " + from / 1000 + " s");
+            runOnUiThread(() -> { if (ok && syncConf == conf && Subs.delayMs == syncSet) { App.main.removeCallbacks(syncCheck); App.main.post(syncCheck); } });
+        });
+    }
+
+    /** A subtitle file's text: a local one, or the page's, asked for the way the player asks (its headers and the site's cookie). Off the main thread. */
+    String subtitleText(Uri uri) throws java.io.IOException {
+        if ("file".equals(uri.getScheme())) return new String(java.nio.file.Files.readAllBytes(new java.io.File(uri.getPath()).toPath()), java.nio.charset.StandardCharsets.UTF_8);
+        // the player's own way: WARP for the internet, straight for a local address (WARP can't reach one)
+        java.net.HttpURLConnection c = Warp.connect(uri.toString(), Warp.proxyFor(String.valueOf(uri.getHost())), 15000, 30000);
+        try {
+            c.setRequestProperty("User-Agent", streamUa);
+            for (Map.Entry<String, String> h : streamHeaders.entrySet()) c.setRequestProperty(h.getKey(), h.getValue());
+            String cookie = CookieManager.getInstance().getCookie(uri.toString());
+            if (cookie != null && !cookie.isEmpty()) c.setRequestProperty("Cookie", cookie);
+            try (java.io.InputStream in = c.getInputStream()) {
+                return new String(SubOs.read(in, SubFetch.MAX, "subtitle"), java.nio.charset.StandardCharsets.UTF_8);
+            }
+        } finally {
+            c.disconnect();
+        }
+    }
+
+    /** Sync to audio (subtitle menu): line the file up now, and say how it went; also after you set the timing yourself. */
+    void syncNow() {
+        syncSet = Subs.delayMs;
+        syncLoud = true;
+        syncTries = 0;
+        syncSeen = null;
+        say(App.t(R.string.player_subs_listening));
+        App.main.removeCallbacks(syncCheck);
+        App.main.post(syncCheck);
+    }
+
+    /** Every 20 s until the lines fit the speech (twice running), then every 2 minutes to follow it (the frame rate shows over a longer stretch). Never once you set the timing yourself. */
     final Runnable syncCheck = new Runnable() {
         @Override public void run() {
-            if (player == null || isFinishing() || syncCues == null || Subs.delayMs != syncSet || syncTries++ >= 8) return;
+            App.main.removeCallbacks(this);
+            if (player == null || isFinishing() || syncCues == null || Subs.delayMs != syncSet) return;
+            if (syncBusy) { syncAgain = true; return; }   // one check at a time: this one runs when the one under way is back
+            syncBusy = true;
             float[] level = meter.snapshot();
+            if (scanMeter != null) { float[] ahead = scanMeter.level; for (int i = 0; i < level.length; i++) if (level[i] < 0) level[i] = ahead[i]; }
+            // only the stretch around where you are: a print with a cut or a slow drift has another offset an hour later
+            int at = (int) (player.getCurrentPosition() / SubSync.BIN_MS);
+            for (int i = 0; i < level.length; i++) if (i < at - 6000 || i > at + 9000) level[i] = -1;
             List<long[]> cues = syncCues;
+            MediaItem.SubtitleConfiguration conf = syncConf;
+            int tries = ++syncTries;
             App.io.execute(() -> {
-                Long d = SubSync.offset(level, cues);
-                Log.i("SubSync", "try " + syncTries + ": " + (d == null ? "not sure yet" : d + " ms"));
+                int heard = 0;
+                for (float v : level) if (v >= 0) heard++;
+                SubSync.Fit found = null;
+                boolean both = false;
+                try {
+                    found = SubSync.fit(level, cues);
+                    Log.i("SubSync", (heard / 10) + " s heard: " + (found == null ? "not sure" : found.offsetMs + " ms x" + found.rate) + " | " + SubSync.why);
+                    both = found != null && SubSync.halvesAgree(level, cues, found);   // each half of what was heard says the same on its own
+                } catch (RuntimeException e) {
+                    Log.w("SubSync", "fit", e);   // the next check still comes
+                }
+                SubSync.Fit fit = found;
+                boolean halves = both;
+                int seconds = heard / 10;
                 runOnUiThread(() -> {
-                    if (player == null || isFinishing() || Subs.delayMs != syncSet) return;
-                    if (d == null) { App.main.postDelayed(syncCheck, 45000); return; }
-                    if (Math.abs(d - Subs.delayMs) < 250) return;   // already in sync
-                    boolean jump = Math.abs(d - Subs.delayMs) > 5000;
-                    Subs.delayMs = syncSet = d;
-                    if (jump) player.seekTo(player.getCurrentPosition());   // the subtitle track picks up its new place
-                    say(App.t(R.string.player_subs_synced, Subs.delayLabel()));
+                    syncBusy = false;
+                    if (syncConf == conf && Subs.delayMs == syncSet && player != null && !isFinishing()) synced(fit, seconds, tries, halves);
+                    if (syncAgain) { syncAgain = false; App.main.post(syncCheck); }
                 });
             });
         }
     };
+
+    SubSync.Fit syncSeen;   // the last check's answer: a change is made only when the next check, with more heard, says the same
+    int syncAgree, syncFrom;   // how many checks in a row said it, and how much had been heard (s) at the first of them
+    boolean syncBusy, syncAgain;   // a check is under way; another was asked for meanwhile
+
+    void synced(SubSync.Fit fit, int heard, int tries, boolean halves) {
+        boolean more = syncFixed || tries < 60;   // unsure: about 20 minutes of trying; lined up: it keeps following
+        if (fit == null) {
+            syncSeen = null;
+            if (heard == 0 && tries >= 3) { if (syncLoud) say(App.t(R.string.player_subs_no_sound)); syncLoud = false; return; }   // the sound goes past the app (straight to an amplifier)
+            if (!more) { if (syncLoud) say(App.t(R.string.player_subs_sync_failed)); syncLoud = false; return; }
+            App.main.postDelayed(syncCheck, syncFixed ? 120000 : 20000);   // lined up already: only following it, no hurry
+            return;
+        }
+        // Sure at once when both halves of what was heard say it on their own. Else the same answer again: twice for a clear winner, three
+        // times with 30 s more heard for a weaker one (checks share most of what they heard; a chance peak moves as new sound comes in)
+        boolean same = syncSeen != null && syncSeen.rate == fit.rate && Math.abs(syncSeen.offsetMs - fit.offsetMs) <= 500;
+        syncAgree = same ? syncAgree + 1 : 1;
+        if (!same) syncFrom = heard;
+        boolean confirmed = halves || same && fit.sharp >= SubSync.SHARP + 1 || syncAgree >= 3 && heard - syncFrom >= 30;
+        syncSeen = fit;
+        if (!confirmed) { App.main.postDelayed(syncCheck, 10000); return; }
+        Log.i("SubSync", "lined up: " + fit.offsetMs + " ms x" + fit.rate + " after " + heard + " s heard");
+        if (fit.rate != syncRate) stretchSubtitle(fit);
+        else if (Math.abs(fit.offsetMs - Subs.delayMs) >= (syncFixed ? 400 : 250)) {
+            boolean jump = Math.abs(fit.offsetMs - Subs.delayMs) > 5000;
+            Subs.delayMs = syncSet = fit.offsetMs;
+            if (jump) player.seekTo(player.getCurrentPosition());   // the subtitle track picks up its new place
+            say(App.t(R.string.player_subs_synced, syncLabel()));
+        } else if (syncLoud || !syncFixed) say(App.t(R.string.player_subs_synced, syncLabel()));   // the first answer always ends "Syncing subtitles…"
+        if (fit.rate == syncRate) saveTiming();
+        syncFixed = true;
+        syncLoud = false;
+        syncSeen = null;
+        if (more) App.main.postDelayed(syncCheck, 120000);
+    }
+
+    /**
+     * Twice a second while buffering: the download speed over about the last second ("2.4 MB/s"; two looks back, as pieces of a
+     * stream arrive in bursts and half a second alone often saw none), shown from the second look on.
+     */
+    final Runnable speedTick = new Runnable() {
+        @Override public void run() {
+            if (isFinishing() || spinner.getVisibility() != View.VISIBLE) { speedLine.setVisibility(View.GONE); return; }
+            long b = netBytes.get(), t = SystemClock.elapsedRealtime();
+            if (speedAt > 0 && t > speedAt) {
+                long fromBytes = olderAt > 0 ? olderBytes : speedBytes, from = olderAt > 0 ? olderAt : speedAt;
+                double perSec = (b - fromBytes) * 1000.0 / (t - from);
+                speedLine.setText(perSec >= 1e6 ? String.format(Locale.ROOT, "%.1f MB/s", perSec / 1e6) : String.format(Locale.ROOT, "%d KB/s", Math.round(perSec / 1e3)));
+                speedLine.setVisibility(View.VISIBLE);
+            }
+            olderBytes = speedBytes;
+            olderAt = speedAt;
+            speedBytes = b;
+            speedAt = t;
+            App.main.postDelayed(this, 500);
+        }
+    };
+
+    /** "+1.2 s", plus "25→23.976 fps" when the file was made for another frame rate. */
+    String syncLabel() {
+        double[] fps = {23.976, 24, 25};
+        for (double a : fps) for (double b : fps) if (a != b && Math.abs(a / b - syncRate) < 1e-6)
+            return Subs.delayLabel() + " \u00B7 " + String.format(Locale.ROOT, "%s\u2192%s fps", a == 24 || a == 25 ? (int) a : a, b == 24 || b == 25 ? (int) b : b);
+        return Subs.delayLabel();
+    }
+
+    /** Shows a copy of the file with its times stretched to this frame rate, from the same spot. */
+    void stretchSubtitle(SubSync.Fit fit) {
+        MediaItem.SubtitleConfiguration conf = syncConf;
+        String text = syncText;
+        App.io.execute(() -> {
+            try {
+                java.io.File dir = new java.io.File(getCacheDir(), "subs");
+                dir.mkdirs();
+                String ext = MimeTypes.TEXT_VTT.equals(conf.mimeType) ? "vtt" : MimeTypes.APPLICATION_SUBRIP.equals(conf.mimeType) ? "srt" : "ass";
+                java.io.File out = new java.io.File(dir, SubFetch.sha1(conf.uri + "@" + fit.rate) + "." + ext);
+                java.nio.file.Files.write(out.toPath(), SubSync.rescale(text, fit.rate).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                runOnUiThread(() -> {
+                    if (syncConf != conf || player == null || isFinishing()) return;
+                    MediaItem.SubtitleConfiguration copy = conf.buildUpon().setUri(Uri.fromFile(out)).setSelectionFlags(C.SELECTION_FLAG_DEFAULT).build();
+                    for (int i = 0; i < subList.size(); i++) subList.set(i, subList.get(i) == conf ? copy : subList.get(i).buildUpon().setSelectionFlags(0).build());
+                    syncConf = copy;
+                    syncRate = fit.rate;
+                    Subs.delayMs = syncSet = fit.offsetMs;
+                    reloadSubtitles();
+                    saveTiming();
+                    say(App.t(R.string.player_subs_synced, syncLabel()));
+                });
+            } catch (java.io.IOException e) {
+                Log.w("SubSync", "stretch: " + e.getMessage());
+            }
+        });
+    }
 
     // ---- Picture in picture (phone): Home while a video plays keeps it playing in a small window ----
 
@@ -2588,6 +3353,7 @@ public class PlayerActivity extends Activity {
     @Override public void onPictureInPictureModeChanged(boolean in, android.content.res.Configuration c) {
         super.onPictureInPictureModeChanged(in, c);
         inPip = in;
+        fit();
         if (debug != null) debug.setVisibility(debugOn && !in ? View.VISIBLE : View.GONE);
         if (in) {
             closePanel();
@@ -2601,6 +3367,7 @@ public class PlayerActivity extends Activity {
         super.onStart();
         offScreen = false;
         if (debugOn && player != null) debugTick.run();
+        startBars();
     }
 
     @Override protected void onStop() {
@@ -2620,11 +3387,12 @@ public class PlayerActivity extends Activity {
         long dur = player.getDuration(), pos = player.getCurrentPosition();
         if (pos < 10000 && startedAt > 10000) return;
         if (dur != C.TIME_UNSET && !player.isCurrentMediaItemLive() && pos < dur - 30000) resume.put(base, pos); else resume.remove(base);
-        if (dur != C.TIME_UNSET && dur > 0 && !player.isCurrentMediaItemLive() && !getIntent().hasExtra("mime")) {
+        if (dur != C.TIME_UNSET && dur > 0 && !player.isCurrentMediaItemLive() && !getIntent().hasExtra("mime") && !getIntent().getBooleanExtra("live", false)) {
             Intent in = getIntent();
             // The page's own capture may not have made its entry yet (the player opened first): make it, or there is nowhere to keep the place
             if (in.getStringExtra("siteUrl") != null && in.getStringExtra("pageUrl") != null)
-                History.record(in.getStringExtra("site"), in.getStringExtra("siteUrl"), in.getStringExtra("pageUrl"), in.getStringExtra("pageTitle"), in.getStringExtra("image"));
+                History.record(in.getStringExtra("site"), in.getStringExtra("siteUrl"), in.getStringExtra("pageUrl"), in.getStringExtra("pageTitle"), in.getStringExtra("image"),
+                    in.getStringExtra("imdb"), in.getBooleanExtra("series", false) ? "series" : "movie", in.getStringExtra("tmdb"), in.getBooleanExtra("anime", false));
             History.savePosition(in.getStringExtra("site"), in.getStringExtra("pageTitle"), in.getStringExtra("pageUrl"), pos, dur);
         }
     }
@@ -2718,6 +3486,8 @@ public class PlayerActivity extends Activity {
 
     @Override protected void onDestroy() {
         if (sitePanels != null) sitePanels.closed();
+        App.main.removeCallbacks(speedTick);
+        if (pcFull) pcFullScreen(false);   // full screen is the player's: the window comes back with it gone
         try { unregisterReceiver(pipToggle); } catch (IllegalArgumentException ignored) { }
         if (current == this) current = null;
         scrobble("stop");
@@ -2727,8 +3497,10 @@ public class PlayerActivity extends Activity {
         App.main.removeCallbacks(hideNotice);
         if (booster != null) { booster.release(); booster = null; }
         if (voices != null) { voices.release(); voices = null; }
+        dropFeed();
         if (player != null) { player.release(); player = null; }
         if (previousProxy != null) ProxySelector.setDefault(previousProxy);
         super.onDestroy();
+        if (frames != null) frames.quitSafely();
     }
 }

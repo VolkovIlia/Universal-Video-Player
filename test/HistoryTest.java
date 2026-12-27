@@ -1,5 +1,5 @@
 // SDK=~/Library/Android/sdk; org.json from maven (json-20231013.jar):
-// javac -implicit:none -cp "$SDK/platforms/android-34/android.jar:json.jar" -sourcepath src:build -d /tmp/history src/me/champdev/weblock/History.java test/HistoryTest.java && java -cp /tmp/history:json.jar me.champdev.weblock.HistoryTest
+// javac -implicit:none -cp "$SDK/platforms/android-34/android.jar:$(ls libs/*.jar | tr "\\n" :)json.jar" -sourcepath src:build -d /tmp/history src/me/champdev/weblock/History.java test/HistoryTest.java && java -cp /tmp/history:json.jar me.champdev.weblock.HistoryTest
 package me.champdev.weblock;
 
 public class HistoryTest {
@@ -25,6 +25,10 @@ public class HistoryTest {
         check("number from the address", History.episodeNumber("https://anime.example/watch/anime-1535-episode-3", ""), 3);
         check("number from the title", History.episodeNumber("https://x.com/watch/abc", "Death Note Episode 7"), 7);
         check("no number", History.episodeNumber("https://x.com/movie", "A Movie"), 0);
+        // "S1:E2" in a page title is the episode, not part of the name (each episode used to get its own Continue watching card)
+        check("S1:E2 left out of the name", History.titleOf("Game of Thrones S1:E2", "Cinejoy"), "Game of Thrones");
+        check("S1:E2 read", History.episode("https://x.com/w", "Game of Thrones S1:E2"), "S1 E2");
+        check("S01E05 still read", History.episode("https://x.com/w", "Show S01E05"), "S1 E5");
         // Watch on a series: where it was left, the next episode after a finished one, else nothing (the caller starts the first)
         java.util.List<int[]> eps = new java.util.ArrayList<>();
         for (int sn = 1; sn <= 2; sn++) for (int n = 1; n <= 3; n++) eps.add(new int[]{sn, n});
@@ -46,6 +50,14 @@ public class HistoryTest {
         check("not in the list", History.resume(java.util.Collections.singletonList(w), "Show", eps), null);
         w.title = "Other"; w.episode = "S1 E2";
         check("another title", History.resume(java.util.Collections.singletonList(w), "Show", eps), null);
+        // the language picked for a title is found by the catalog's id, else by the page's title on any site
+        History.Entry h = new History.Entry();
+        h.title = "Jawan"; h.site = "One"; h.id = "tt15354916"; h.audio = "Hindi";
+        java.util.List<History.Entry> cards = java.util.Collections.singletonList(h);
+        check("card by id", History.card(cards, "Two", "Something else", "tt15354916") == h, true);
+        check("card by name, another site", History.card(cards, "Two", "Watch Jawan (2023) | Two", "") == h, true);
+        check("card of another title", History.card(cards, "Two", "Watch Pathaan | Two", null), null);
+        check("no title yet", History.card(cards, "Two", null, null), null);
         System.out.println(fails == 0 ? "all passed" : fails + " failed");
         if (fails > 0) System.exit(1);
     }

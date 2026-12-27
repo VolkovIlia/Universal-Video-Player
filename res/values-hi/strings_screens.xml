@@ -20,6 +20,9 @@
     <string name="web_reload">रीलोड करें</string>
     <string name="web_play_native">AnantPlayer में चलाएँ</string>
     <string name="web_native_auto">AnantPlayer: ऑटो (वीडियो शुरू होते ही बदल जाता है)</string>
+    <string name="player_mode_auto">ऑटो: वीडियो अपने-आप AnantPlayer में चला जाता है</string>
+    <string name="player_mode_manual">मैनुअल: साइट ही चलाती है; ले जाने के लिए AnantPlayer बटन दबाएं</string>
+    <string name="player_mode_off">बंद: साइट अपने-आप चलती है</string>
     <string name="web_native_off">AnantPlayer: बंद</string>
     <string name="web_native_off_toast">AnantPlayer बंद</string>
     <string name="web_native_on_toast">AnantPlayer चालू</string>
@@ -75,6 +78,7 @@
     <string name="title_added">मेरी लिस्ट में जोड़ा गया</string>
     <string name="title_removed">मेरी लिस्ट से हटाया गया</string>
     <string name="title_watch_heading">"यहाँ देखें  ·  “%1$s” खोलने के लिए कोई साइट टैप करें"</string>
+    <string name="title_sites_direct">"सबसे अच्छी"</string>
     <string name="title_cast">कलाकार</string>
     <string name="title_director">निर्देशक</string>
     <string name="title_writer">लेखक</string>
@@ -136,4 +140,10 @@
     <string name="iptv_restore_all">सभी %1$d वापस लाएँ</string>
     <string name="iptv_restored">%1$s फिर से सूची में है</string>
     <string name="iptv_restored_all">%1$s चैनल फिर से सूची में हैं</string>
+    <string name="title_resume_on">%1$s पर जारी रखें · %2$s</string>
+    <string name="title_resume_ep_on">%2$s पर %1$s जारी रखें</string>
+    <string name="title_restart">शुरू से</string>
+    <string name="title_move">जगह बदलें</string>
+    <string name="title_move_tv">खिसकाने के लिए बाएँ / दाएँ, रखने के लिए OK</string>
+    <string name="title_move_phone">जिस साइट से पहले रखना है उसे टैप करें</string>
 </resources>

@@ -75,6 +75,11 @@
     <string name="home_later">لاحقًا</string>
     <string name="home_connection">الاتصال</string>
     <string name="home_warp_help">نفق Cloudflare داخل هذا التطبيق فقط. يتجاوز حظر مزوّد الإنترنت وحظر DNS.</string>
+    <string name="home_route">المسار</string>
+    <string name="home_route_help">WARP: ترى المواقع بلدك أنت. Opera: ترى المواقع المنطقة التي تختارها.</string>
+    <string name="home_route_europe">Opera أوروبا</string>
+    <string name="home_route_americas">Opera الأمريكتان</string>
+    <string name="home_route_asia">Opera آسيا</string>
     <string name="home_ad_block">حظر الإعلانات</string>
     <string name="home_ad_block_help">يحظر نطاقات الإعلانات والنوافذ المنبثقة وإعادة التوجيه في كل موقع.</string>
     <string name="home_cast_title">الإرسال إلى هذا التلفزيون</string>
@@ -87,6 +92,8 @@
     <string name="home_address_bar_help_phone">يعرض عنوان الصفحة أعلى المواقع. اضغط عليه لكتابة عنوان آخر أو بحث.</string>
     <string name="home_on">مفعّل</string>
     <string name="home_off">متوقف</string>
+    <string name="home_player_auto">تلقائي</string>
+    <string name="home_player_manual">يدوي</string>
     <string name="home_cursor_on_sites">المؤشر في المواقع</string>
     <string name="home_cursor_help">تحرّك مفاتيح الأسهم مؤشرًا دائريًا. اضغط مطولًا على OK لمدة 5 ثوانٍ في أي موقع للتبديل.</string>
     <string name="home_cursor_look">شكل المؤشر</string>
@@ -118,8 +125,10 @@
     <string name="home_clear_mylist_title">مسح قائمتي؟</string>
     <string name="home_clear_mylist_msg">يزيل كل العناوين التي حفظتها (%1$d).</string>
     <string name="home_mylist_cleared">تم مسح قائمتي</string>
-    <string name="home_adult">قنوات البالغين</string>
-    <string name="home_adult_help">يعرض فئة «للبالغين» في تبويب IPTV. متوقف افتراضيًا.</string>
+    <string name="home_native_player">AnantPlayer</string>
+    <string name="home_native_player_help">تلقائي: الفيديو الذي يبدأ في موقع ينتقل إلى AnantPlayer، ويبحث التطبيق عن العنوان في الموقع ويضغط تشغيل نيابةً عنك. يدوي: يُضغط تشغيل نيابةً عنك، لكن الموقع يشغّل الفيديو؛ وزر AnantPlayer ينقله. متوقف: يعمل الموقع وحده كما في المتصفح: لا زر AnantPlayer، ولا يُضغط شيء نيابةً عنك.</string>
+    <string name="home_light_pages">صفحات خفيفة</string>
+    <string name="home_light_pages_help">تفتح المواقع أسرع: تُتخطّى صور GIF المتحركة، ولا تُنزَّل مقاطع الخلفية والمعاينة، وتنتهي تأثيرات الحركة فورًا، وتأتي صور الأفلام الضخمة بحجم أصغر. أوقفه إن بدا موقع غير سليم.</string>
     <string name="home_none">لا شيء</string>
     <string name="home_add_playlist_help">الصق قائمة تشغيل أو رابط بث واحد (.m3u8)، أو سجّل الدخول عبر Xtream. تحصل كل قائمة على صف خاص بها في تبويب IPTV.</string>
     <string name="home_playlist_channels_one">%1$d قناة. اضغط للإزالة.</string>
@@ -233,8 +242,27 @@
     <string name="home_animation">رسوم متحركة</string>
     <string name="home_kids">للأطفال</string>
     <string name="home_studios">الاستوديوهات</string>
+    <string name="home_film_series">سلاسل الأفلام</string>
     <string name="home_top_rated">الأعلى تقييمًا</string>
+    <string name="home_classics">كلاسيكيات</string>
+    <string name="home_language_sites">مواقع %1$s</string>
+    <string name="home_studios_platforms">الاستوديوهات والمنصات</string>
     <string name="home_documentaries">وثائقيات</string>
     <string name="home_swipe_controls">السحب للسطوع ومستوى الصوت</string>
     <string name="home_swipe_controls_help">اسحب لأعلى أو لأسفل على يسار الصورة للسطوع، وعلى يمينها لمستوى الصوت</string>
+    <string name="subs_subdl">مفتاح SubDL</string>
+    <string name="subs_subdl_help">مفتاحك المجاني من subdl.com (Account، API): تنضم ترجمات SubDL إلى البحث. فارغ = إيقاف.</string>
+    <string name="subs_subsource">مفتاح Subsource</string>
+    <string name="subs_subsource_help">مفتاحك المجاني من subsource.net (Dashboard، API): تنضم ترجمات Subsource إلى البحث. فارغ = إيقاف.</string>
+    <string name="subs_key_added">مُضاف</string>
+    <string name="home_live_now">مباشر الآن</string>
+    <string name="home_coming_up">قريبًا</string>
+    <string name="home_live_badge">مباشر</string>
+    <string name="home_event_sites">%1$d مواقع</string>
+    <string name="home_sports_channels">قنوات رياضية</string>
+    <string name="aio_help">رابط AIOMetadata الخاص بك (من صفحة Configure): تعرض صفحات العناوين صوره وشعاره وطاقم التمثيل والتصنيف العمري، وتعرض الصفحة الرئيسية كتالوجاته. فارغ: الإعداد العام الخاص بالتطبيق.</string>
+    <string name="aio_bad">تعذّر استخدام هذا الرابط. الصق رابط manifest الذي أعطاك إياه AIOMetadata بعد حفظ إعداداتك.</string>
+    <string name="aio_default">مدمج</string>
+    <string name="home_min_left">بقي %1$d دقيقة</string>
+    <string name="home_hour_min_left">بقي %1$d س %2$d د</string>
 </resources>

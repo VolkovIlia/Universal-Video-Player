@@ -18,6 +18,7 @@
     <string name="sources_title_links">Titel-Links</string>
     <string name="sources_type_sites">Seiten</string>
     <string name="sources_type_playlist">Sender</string>
+    <string name="sources_lists">%1$d Listen</string>
     <string name="sources_type_deeplinks">Titel-Links</string>
     <string name="sources_add_index">Index per Link hinzufügen</string>
     <string name="sources_add_index_help">Eine Quellenliste, die jemand bereitstellt: eine index.json oder eine ältere sources.txt</string>
@@ -33,4 +34,7 @@
     <string name="sources_notice_title">FMHYPlay heißt jetzt AnantPlay</string>
     <string name="sources_notice_msg">Seiten und Sender kommen jetzt aus Quellen, die du unter Einstellungen, Quellen wählst. Deine wurden für dich hinzugefügt.</string>
     <string name="sources_notice_open">Quellen öffnen</string>
+    <string name="sources_type_events">Events</string>
+    <string name="sources_bad_link">Das ist keine Webadresse: Es fehlt ein Seitenname wie example.com</string>
+    <string name="sources_not_index">Unter diesem Link ist keine Quellenliste (oder er war nicht erreichbar). Prüfe den Link</string>
 </resources>

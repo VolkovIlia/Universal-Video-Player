@@ -43,6 +43,7 @@ public class SearchActivity extends Home {
     @Override protected void onDestroy() {
         App.main.removeCallbacks(render);   // a pending redraw must not outlive the screen
         App.main.removeCallbacks(fetchTitles);
+        looking = "";
         titleGeneration++;
         super.onDestroy();
     }
@@ -77,6 +78,8 @@ public class SearchActivity extends Home {
         focusable(box, dp(14));
         android.view.View.OnFocusChangeListener ring = box.getOnFocusChangeListener();   // focusable's ring, plus the recent searches
         box.setOnFocusChangeListener((v, has) -> { ring.onFocusChange(v, has); if (has) showRecent(); });
+        String asked = getIntent().getStringExtra("q");   // anantplay://search?q=...: searched at once, once (the page is drawn again later)
+        if (asked != null) { getIntent().removeExtra("q"); query = asked; box.post(this::searchNow); }
         box.setText(query);
         box.setSelection(query.length());
         box.addTextChangedListener(new TextWatcher() {
@@ -146,10 +149,78 @@ public class SearchActivity extends Home {
         App.main.removeCallbacks(render);
         App.main.removeCallbacks(fetchTitles);
         ((android.widget.AutoCompleteTextView) box).dismissDropDown();
-        showResults();
+        redraw();
         searchTitles();
         ((InputMethodManager) getSystemService(INPUT_METHOD_SERVICE)).hideSoftInputFromWindow(box.getWindowToken(), 0);
-        if (firstCard != null) firstCard.requestFocus();
+    }
+
+    /** What the lists hold for a search. Found on another thread: thousands of sites, channels and film series held the screen for seconds. */
+    static class Hits {
+        String q;
+        boolean adult;   // found with 18+ showing
+        final List<Sites.Site> sites = new ArrayList<>();
+        final List<Iptv.Channel> chans = new ArrayList<>();
+        List<Catalog.Brand> series;   // null: the brand file is not read yet
+    }
+
+    Hits hits;
+    String looking = "";   // the search `look` is on
+
+    void look(String q) {
+        final boolean adult = Iptv.adultShown();
+        final String key = q + "|" + adult;
+        if (key.equals(looking)) return;
+        looking = key;
+        lane.execute(() -> {
+            Hits h = find(q, adult);
+            runOnUiThread(() -> {
+                if (!key.equals(looking)) return;
+                looking = "";
+                if (isFinishing() || !q.equals(query.trim())) return;
+                hits = h;
+                redraw();
+                if (h.series == null) Catalog.lane.execute(() -> { boolean any = !Catalog.brands("filmseries").isEmpty(); if (any) runOnUiThread(() -> { if (q.equals(query.trim()) && !isFinishing()) look(q); }); });
+            });
+        });
+    }
+
+    static Hits find(String q, boolean adult) {
+        Hits h = new Hits();
+        h.q = q;
+        h.adult = adult;
+        String[] words = q.toLowerCase(Locale.ROOT).split("\\s+");
+        for (Sites.Site s : Sites.all())
+            if (matches(s.name + " " + s.tags + " " + s.group + " " + android.net.Uri.parse(s.url).getHost(), words)) h.sites.add(s);
+        h.sites.sort((a, b) -> Integer.compare(rank(a, words[0]), rank(b, words[0])));
+        List<Catalog.Brand> series = Catalog.brandsNow("filmseries");
+        if (series != null) {
+            series.addAll(Catalog.brandsNow("kidseries"));
+            if (adult) series.addAll(Catalog.brandsNow("matureseries"));
+            h.series = Catalog.findSeries(series, q);
+        }
+        // IPTV channels whose name, group or list has every typed word (plain contains: there are thousands)
+        for (Iptv.Channel c : Iptv.list("all", "")) {
+            String hay = (c.name + " " + c.group + " " + c.source).toLowerCase(Locale.ROOT);
+            boolean all = true;
+            for (String w : words) if (!hay.contains(w)) { all = false; break; }
+            if (all) h.chans.add(c);
+        }
+        Iptv.isDead("");   // the health file is read here, not when the first channel card is drawn
+        return h;
+    }
+
+    /** More results are in: the remote stays on the card it was moved to, else (after Enter) it goes to the first one. */
+    void redraw() {
+        android.view.View at = getCurrentFocus();
+        boolean in = inside(at, results), moved = in && at != autoFocus;
+        Object tag = moved ? at.getTag() : null;
+        showResults();
+        if (!App.tv) return;
+        android.view.View to = tag instanceof String ? keyed(results, (String) tag) : null;
+        if (to == null && (in || focusResults) && firstCard != null) autoFocus = to = firstCard;
+        if (to != null) to.requestFocus();
+        String q = query.trim();
+        if (titlesFor.equals(q) && hits != null && hits.q.equals(q)) focusResults = false;   // all of it is here
     }
 
     // ---- recent searches: prefs "searches", newest first ----
@@ -192,9 +263,11 @@ public class SearchActivity extends Home {
         };
     }
 
-    /** The whole list while the box is empty (an empty box filters nothing by itself). */
+    /** The whole list while the box is empty (an empty box filters nothing by itself). Not on a TV: the keyboard covers the popup and
+     *  Back closes both, so there they are buttons under the box instead (showResults). */
     void showRecent() {
         android.widget.AutoCompleteTextView ac = (android.widget.AutoCompleteTextView) box;
+        if (App.tv) return;
         ac.post(() -> {
             if (!canShowRecent(ac)) return;
             android.widget.ArrayAdapter<String> adapter = recentAdapter();
@@ -222,6 +295,17 @@ public class SearchActivity extends Home {
         firstCard = null;
         String[] words = query.trim().toLowerCase(Locale.ROOT).split("\\s+");
         if (query.trim().isEmpty()) {
+            if (App.tv && !recent().isEmpty()) {   // the recent searches, for the remote: Down from the box reaches them, no keyboard
+                LinearLayout row = row(results);
+                for (String q : recent()) {
+                    TextView c = chip(v -> { box.setText(q); box.setSelection(q.length()); searchNow(); });
+                    c.setText(q);
+                    c.setBackground(rounded(CARD, dp(22)));
+                    focusable(c, dp(22));
+                    row.addView(c);
+                    if (firstCard == null) firstCard = c;
+                }
+            }
             TextView tip = text(App.t(R.string.search_try), sp(14, 13), MUTED, false);
             tip.setPadding(dp(4), dp(16), 0, 0);
             results.addView(tip);
@@ -231,26 +315,26 @@ public class SearchActivity extends Home {
         List<History.Entry> seen = new ArrayList<>();
         for (History.Entry e : History.list()) if (matches(e.title + " " + e.site + " " + e.episode, words)) seen.add(e);
 
-        List<Sites.Site> found = new ArrayList<>();
-        for (Sites.Site s : Sites.all()) {
-            String hay = s.name + " " + s.tags + " " + s.group + " " + android.net.Uri.parse(s.url).getHost();
-            if (matches(hay, words)) found.add(s);
-        }
-        final String first = words[0];
-        found.sort((a, b) -> Integer.compare(rank(a, first), rank(b, first)));
-
         String q = query.trim();
-        boolean titleStatus = showTitleRows(q);
-        // IPTV channels whose name, group or list has every typed word (plain contains: there are thousands)
-        List<Iptv.Channel> chans = new ArrayList<>();
-        for (Iptv.Channel c : Iptv.list("all", "")) {
-            String hay = (c.name + " " + c.group + " " + c.source).toLowerCase(Locale.ROOT);
-            boolean all = true;
-            for (String w : words) if (!w.isEmpty() && !hay.contains(w)) { all = false; break; }
-            if (all) chans.add(c);
+        boolean here = hits != null && hits.q.equals(q) && hits.adult == Iptv.adultShown();
+        if (!here) look(q);   // draws again when it is done
+        List<Sites.Site> found = here ? hits.sites : new ArrayList<>();
+        List<Iptv.Channel> chans = here ? hits.chans : new ArrayList<>();
+        List<Catalog.Brand> series = here ? hits.series : null;
+        // Film series: one with that name goes first, one that only holds such a film ("goblet of fire" finds Harry Potter) under the titles
+        boolean haveSeries = series != null && !series.isEmpty(), named = haveSeries && Catalog.says(series.get(0).keys[0], Catalog.searchKey(q).trim().split(" "));
+        if (named) seriesRow(series);
+        boolean titlesPending = q.length() >= 2 && (titles == null || !titlesFor.equals(q));
+        boolean haveTitles = titlesFor.equals(q) && anyTitles(titles);
+        boolean titleArea = showTitleRows(q);
+        if (!titleArea && !here && !haveTitles) {
+            // The lists and the catalogue are still on their way.
+            results.addView(heading(App.t(R.string.search_movies_series)));
+            results.addView(searching());
+            titleArea = true;
         }
-
-        if (seen.isEmpty() && found.isEmpty() && chans.isEmpty() && !titleStatus) {
+        if (haveSeries && !named) seriesRow(series);
+        if (here && seen.isEmpty() && found.isEmpty() && chans.isEmpty() && !haveSeries && !haveTitles && !titlesPending && !titleArea) {
             TextView none = text(App.t(R.string.search_nothing, q), sp(16, 14), MUTED, false);
             none.setPadding(dp(4), dp(16), 0, 0);
             results.addView(none);
@@ -263,7 +347,7 @@ public class SearchActivity extends Home {
         }
         if (!chans.isEmpty()) {
             results.addView(heading(App.t(R.string.search_channels_n, chans.size())));
-            int cols = App.tv ? 6 : 3;
+            int cols = across(6, 3, 150);
             LinearLayout row = row(results);
             for (Iptv.Channel c : chans.subList(0, Math.min(14, chans.size()))) row.addView(channelCard(c, cols, "search"));
             if (chans.size() > 14) {
@@ -283,6 +367,19 @@ public class SearchActivity extends Home {
             Grid grid = new Grid(results);
             for (Sites.Site s : cut ? found.subList(0, MAX_SITES) : found) grid.add(s);
         }
+    }
+
+    void seriesRow(List<Catalog.Brand> series) {
+        results.addView(heading(App.t(R.string.home_film_series)));
+        LinearLayout row = row(results);
+        for (Catalog.Brand b : series.subList(0, Math.min(rowMax(), series.size()))) row.addView(brandTile(new String[]{b.list, b.id, b.name, b.color, b.image}));
+        if (firstCard == null) firstCard = row.getChildAt(0);
+    }
+
+    private static boolean anyTitles(CatalogSearchPage.Results[] kinds) {
+        if (kinds == null) return false;
+        for (CatalogSearchPage.Results kind : kinds) if (!kind.titles.isEmpty()) return true;
+        return false;
     }
 
     private boolean showTitleRows(String q) {
@@ -354,13 +451,13 @@ public class SearchActivity extends Home {
         View focus = getCurrentFocus();
         HorizontalScrollView movies = results.findViewWithTag(titles[0]);
         HorizontalScrollView series = results.findViewWithTag(titles[1]);
-        showResults();
+        redraw();
         restoreTitleRow(movies, focus);
         restoreTitleRow(series, focus);
     }
 
     private void restoreTitleRow(HorizontalScrollView previous, View focus) {
-        if (previous == null) return;
+        if (previous == null || previous.getChildCount() == 0) return;
         HorizontalScrollView replacement = results.findViewWithTag(previous.getTag());
         if (replacement == null) return;
         if (inside(focus, previous) && focus.getTag() instanceof String) {
@@ -426,10 +523,6 @@ public class SearchActivity extends Home {
                 kind.accept(page);
                 refreshTitleResults();
                 if (kind.titles.isEmpty()) request(kind, request, false);
-                if (focusResults && firstCard != null) {
-                    focusResults = false;
-                    if (!inside(getCurrentFocus(), results)) firstCard.requestFocus();
-                }
             });
         });
     }
@@ -448,13 +541,9 @@ public class SearchActivity extends Home {
 
     /** Every typed word must appear somewhere in the text, accents ignored ("amelie" finds Amélie). */
     static boolean matches(String text, String[] words) {
-        String t = plain(text);
-        for (String w : words) if (!w.isEmpty() && !t.contains(plain(w))) return false;
+        String t = Catalog.plain(text);
+        for (String w : words) if (!w.isEmpty() && !t.contains(Catalog.plain(w))) return false;
         return true;
-    }
-
-    static String plain(String s) {
-        return java.text.Normalizer.normalize(s, java.text.Normalizer.Form.NFD).replaceAll("\\p{M}", "").toLowerCase(Locale.ROOT);
     }
 
     /** Name starts with it, then name contains it, then the lists' picks, then the rest. */

@@ -98,6 +98,8 @@ final class PlayerStats implements AnalyticsListener {
                 s.append("frame timing avg ").append(Math.abs(ms)).append(" ms ").append(ms >= 0 ? "early" : "LATE").append('\n');
             }
         } else s.append("frames: no counters yet | dropped reported ").append(dropped).append('\n');
+        if (a.slowReads()) s.append("ambient ").append(a.feed == null ? "off: reads slow, no small version yet" : a.feed.player.getVideoSize().height + "p copy | " + a.feed.frames + " read | film " + Math.round(a.feed.slip) + " ms late | light " + (p.getCurrentPosition() - a.feed.player.getCurrentPosition()) + " ms after").append(String.format(Locale.US, " (screen %.0f ms) | edge %s\n", a.copyMs, a.edge()));
+        else if (a.copyMs > 0) s.append(String.format(Locale.US, "ambient %.1f/s | read %.0f ms | %d failed\n", a.readGap > 0 ? 1000 / a.readGap : 0, a.copyMs, a.failed));
         Object m = p.getCurrentManifest();
         String kind = m == null ? "file" : m.getClass().getSimpleName().replace("Manifest", "").toUpperCase(Locale.ROOT);
         android.net.Uri uri = p.getCurrentMediaItem() == null || p.getCurrentMediaItem().localConfiguration == null ? null : p.getCurrentMediaItem().localConfiguration.uri;

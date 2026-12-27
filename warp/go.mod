@@ -1,14 +1,18 @@
 module anantplay/warp
 
-go 1.26.0
+go 1.26.10
 
 require (
+	github.com/Snawoot/opera-proxy v1.15.0
 	golang.org/x/crypto v0.58.0
 	golang.zx2c4.com/wireguard v0.0.0-20261006164505-2631ce99a06f
 )
 
 require (
+	github.com/Snawoot/go-http-digest-auth-client v1.1.3 // indirect
 	github.com/google/btree v1.1.2 // indirect
+	github.com/hashicorp/errwrap v1.1.0 // indirect
+	github.com/hashicorp/go-multierror v1.1.1 // indirect
 	golang.org/x/net v0.60.0 // indirect
 	golang.org/x/sys v0.49.0 // indirect
 	golang.org/x/time v0.7.0 // indirect

@@ -18,6 +18,7 @@
     <string name="sources_title_links">टाइटल लिंक</string>
     <string name="sources_type_sites">साइटें</string>
     <string name="sources_type_playlist">चैनल</string>
+    <string name="sources_lists">%1$d लिस्टें</string>
     <string name="sources_type_deeplinks">टाइटल लिंक</string>
     <string name="sources_add_index">लिंक से इंडेक्स जोड़ें</string>
     <string name="sources_add_index_help">किसी की होस्ट की गई सोर्स लिस्ट: index.json या पुरानी sources.txt</string>
@@ -33,4 +34,7 @@
     <string name="sources_notice_title">FMHYPlay अब AnantPlay है</string>
     <string name="sources_notice_msg">साइटें और चैनल अब उन सोर्स से आते हैं जिन्हें आप सेटिंग्स, सोर्स में चुनते हैं। आपके सोर्स आपके लिए जोड़ दिए गए हैं।</string>
     <string name="sources_notice_open">सोर्स खोलें</string>
+    <string name="sources_type_events">इवेंट</string>
+    <string name="sources_bad_link">यह वेब पता नहीं है: इसमें example.com जैसा साइट का नाम चाहिए</string>
+    <string name="sources_not_index">इस लिंक पर स्रोतों की सूची नहीं है (या यह खुल नहीं सका)। लिंक जांचें</string>
 </resources>

@@ -18,6 +18,7 @@
     <string name="sources_title_links">Enlaces de títulos</string>
     <string name="sources_type_sites">Sitios</string>
     <string name="sources_type_playlist">Canales</string>
+    <string name="sources_lists">%1$d listas</string>
     <string name="sources_type_deeplinks">Enlaces de títulos</string>
     <string name="sources_add_index">Agregar un índice por enlace</string>
     <string name="sources_add_index_help">Una lista de fuentes que alguien publica: un index.json o un sources.txt antiguo</string>
@@ -33,4 +34,7 @@
     <string name="sources_notice_title">FMHYPlay ahora es AnantPlay</string>
     <string name="sources_notice_msg">Los sitios y canales ahora vienen de las fuentes que eliges en Ajustes, Fuentes. Las tuyas se agregaron por ti.</string>
     <string name="sources_notice_open">Abrir Fuentes</string>
+    <string name="sources_type_events">Eventos</string>
+    <string name="sources_bad_link">No es una dirección web: falta el nombre de un sitio, como example.com</string>
+    <string name="sources_not_index">No hay una lista de fuentes en este enlace (o no se pudo abrir). Revisa el enlace</string>
 </resources>

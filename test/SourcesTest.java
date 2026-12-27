@@ -40,14 +40,36 @@ public class SourcesTest {
         for (String c : Cats.ORDER) rows.put(c, new ArrayList<>());
         Sites.parse("{\"rows\":{\"movies\":[{\"name\":\"A\",\"url\":\"https://a.example\",\"mirrors\":[\"https://a2.example\",\"bad\"],\"tags\":[\"4K\",\"Dual Audio\"],\"group\":\"Multi\",\"pick\":true},"
             + "{\"name\":\"\",\"url\":\"https://noname.example\"},{\"name\":\"B\",\"url\":\"javascript:x\"}],\"live\":[{\"name\":\"L\",\"url\":\"https://l.example\"}]},"
-            + "\"languages\":{\"Spanish\":[{\"name\":\"Es\",\"url\":\"https://es.example\"}]}}", rows, langs);
-        Sites.parse("{\"rows\":{\"movies\":[{\"name\":\"A again\",\"url\":\"https://a.example\"},{\"name\":\"C\",\"url\":\"https://c.example\"}]}}", rows, langs);
-        Sites.parse("not json", rows, langs);
+            + "\"languages\":{\"Spanish\":[{\"name\":\"Es\",\"url\":\"https://es.example\"}]}}", rows, langs, false);
+        Sites.parse("{\"rows\":{\"movies\":[{\"name\":\"A again\",\"url\":\"https://a.example\"},{\"name\":\"C\",\"url\":\"https://c.example\"}]}}", rows, langs, false);
+        Sites.parse("not json", rows, langs, false);
         List<Sites.Site> movies = rows.get(Cats.MOVIES);
         check("movies merged, first source wins", movies.size() + " " + movies.get(0).name + " " + movies.get(1).name, "2 A C");
         check("site fields", movies.get(0).tags + " | " + movies.get(0).mirrors + " | " + movies.get(0).group + " " + movies.get(0).pick, "4K · Dual Audio | [https://a2.example] | Multi true");
         check("live row by key", rows.get(Cats.LIVE).size(), 1);
         check("languages", langs.get("Spanish").get(0).name, "Es");
+
+        // Added sources follow their index: dropped ones go, a new 18+ list joins the 18+ ones already added
+        String idx = "https://e.example/index.json";
+        List<Sources.Source> before = Sources.parseIndex("{\"sources\":["
+            + "{\"id\":\"tv\",\"type\":\"playlist\",\"url\":\"https://e.example/tv.m3u\"},"
+            + "{\"id\":\"dead\",\"type\":\"playlist\",\"url\":\"https://e.example/dead.m3u\",\"adult\":true},"
+            + "{\"id\":\"kept\",\"type\":\"playlist\",\"url\":\"https://e.example/kept.m3u\",\"adult\":true}]}", idx);
+        List<Sources.Source> now = Sources.parseIndex("{\"sources\":["
+            + "{\"id\":\"tv\",\"type\":\"playlist\",\"url\":\"https://e.example/tv2.m3u\"},"
+            + "{\"id\":\"kept\",\"type\":\"playlist\",\"url\":\"https://e.example/kept.m3u\",\"adult\":true},"
+            + "{\"id\":\"new18\",\"type\":\"sites\",\"url\":\"https://e.example/adult-sites.json\",\"adult\":true},"
+            + "{\"id\":\"other\",\"type\":\"playlist\",\"url\":\"https://e.example/other.m3u\"}]}", idx);
+        List<Sources.Source> all = new ArrayList<>(before), gone = new ArrayList<>();
+        boolean moved = Sources.follow(all, now, idx, gone);
+        StringBuilder ids = new StringBuilder(), goneIds = new StringBuilder();
+        for (Sources.Source x : all) ids.append(x.id).append(' ');
+        for (Sources.Source x : gone) goneIds.append(x.id).append(' ');
+        check("follow: moved, dropped gone, new 18+ joins, other not added", moved + " | " + ids + "| " + goneIds, "true | tv kept new18 | tv dead ");
+        check("follow: moved list has its new address", all.get(0).url, "https://e.example/tv2.m3u");
+        List<Sources.Source> plain = new ArrayList<>(before.subList(0, 1));
+        Sources.follow(plain, now, idx, new ArrayList<>());
+        check("follow: no 18+ added, none joins", plain.size(), 1);
 
         System.out.println(fails == 0 ? "all source expectations pass" : fails + " FAILED");
         System.exit(fails == 0 ? 0 : 1);

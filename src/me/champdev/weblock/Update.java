@@ -64,6 +64,8 @@ final class Update {
 
     /** On unless switched off in Settings. */
     static boolean auto() {
+        // The Mac app is updated as a whole: its APK carries a macOS WARP helper, which a release's Android APK does not
+        if (App.mac) return false;
         return App.prefs.getBoolean("updateCheck", true);
     }
 
@@ -99,6 +101,7 @@ final class Update {
 
     /** Asks GitHub for the latest release and remembers it, with the notes of every release newer than this one. Off the main thread. False when GitHub can't be reached. */
     static synchronized boolean check() {
+        if (App.mac) return false;
         busy = true;
         try {
             java.util.List<ForkRelease> releases = ForkRelease.read(App.flavor, ForkReleaseTransport::fetch);
@@ -149,13 +152,27 @@ final class Update {
         if (version.equals(latest())) App.prefs.edit().putString("forkUpdateSkip:" + identity(), version).apply();
     }
 
+    static volatile boolean installing;   // a download (or the installer's question) is under way
+    static String state = "";        // what it said last
+    private static Consumer<String> watcher;
+
+    /** Where the progress shows: the newest screen's (a screen rebuilt mid-download takes it over and gets the last word at once). */
+    static void watch(Consumer<String> w) {
+        watcher = w;
+        if (w != null && installing) w.accept(state);
+    }
+
     /**
      * Downloads the APK straight into an install session and hands it to Android's installer, which asks the user to confirm.
-     * @param status told (on the main thread) how it goes: "Downloading 40%", "Installing", or why it failed
+     * @param status told (on the main thread) how it goes: "Downloading 40%", "Installing", or why it failed; a second press while one runs only watches it
      */
     static void install(Consumer<String> status) {
+        watch(status);
+        if (installing) return;
         ForkRelease release = eligible();
         if (release == null) { status.accept(App.t(R.string.update_no_download)); return; }
+        installing = true;
+        state = App.t(R.string.update_downloading, 0);
         App.io.execute(() -> {
             Context app = App.app;
             PackageInstaller pi = app.getPackageManager().getPackageInstaller();
@@ -166,8 +183,8 @@ final class Update {
                 if (Build.VERSION.SDK_INT >= 31) params.setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_REQUIRED);
                 int id = pi.createSession(params);
                 session = pi.openSession(id);
-                download(release, session, status);
-                post(status, App.t(R.string.update_installing));
+                download(release, session);
+                post(App.t(R.string.update_installing), false);
                 if (waiting != null) try { app.unregisterReceiver(waiting); } catch (IllegalArgumentException ignored) { }   // an earlier try that was abandoned
                 BroadcastReceiver r = waiting = new BroadcastReceiver() {
                     @Override public void onReceive(Context ctx, Intent i) {
@@ -177,7 +194,7 @@ final class Update {
                             return;
                         }
                         app.unregisterReceiver(this);
-                        if (st != PackageInstaller.STATUS_SUCCESS) post(status, App.t(R.string.update_failed, i.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE)));
+                        if (st != PackageInstaller.STATUS_SUCCESS) post(App.t(R.string.update_failed, i.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE)), true);
                     }
                 };
                 IntentFilter f = new IntentFilter("me.champdev.weblock.UPDATE");
@@ -186,15 +203,14 @@ final class Update {
                     PendingIntent.FLAG_UPDATE_CURRENT | (Build.VERSION.SDK_INT >= 31 ? PendingIntent.FLAG_MUTABLE : 0)).getIntentSender());
             } catch (Exception e) {
                 if (session != null) session.abandon();
-                post(status, App.t(R.string.update_failed, e.getMessage()));
+                post(App.t(R.string.update_failed, e.getMessage()), true);
             } finally {
                 if (session != null) session.close();
             }
         });
     }
 
-    private static void download(ForkRelease release, PackageInstaller.Session session, Consumer<String> status)
-            throws java.io.IOException {
+    private static void download(ForkRelease release, PackageInstaller.Session session) throws java.io.IOException {
         HttpURLConnection connection = ForkReleaseTransport.download(release);
         try {
             long total = connection.getContentLengthLong(), done = 0;
@@ -205,14 +221,19 @@ final class Update {
                     out.write(buffer, 0, n);
                     done += n;
                     int progress = total > 0 ? (int) (done * 100 / total) : 0;
-                    if (progress != shown) { shown = progress; post(status, App.t(R.string.update_downloading, progress)); }
+                    if (progress != shown) { shown = progress; post(App.t(R.string.update_downloading, progress), false); }
                 }
                 session.fsync(out);
             }
         } finally { connection.disconnect(); }
     }
 
-    private static void post(Consumer<String> status, String s) {
-        App.main.post(() -> status.accept(s));
+    private static void post(String s, boolean over) {
+        App.main.post(() -> {
+            state = s;
+            if (over) installing = false;
+            Consumer<String> w = watcher;
+            if (w != null) w.accept(s);
+        });
     }
 }

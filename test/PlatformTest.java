@@ -24,7 +24,7 @@ public class PlatformTest {
             + "{\"id\":\"marvel\",\"name\":\"Marvel\",\"color\":\"#E62429\",\"groups\":[{\"id\":\"mcu\",\"name\":\"MCU\"},{\"id\":\"\",\"name\":\"No id\"}],\"titles\":[{\"id\":\"tt4154796\",\"type\":\"movie\",\"name\":\"Avengers: Endgame\",\"year\":\"2019\",\"tags\":[\"mcu\",\"animation\"],\"rating\":\"8.2\",\"votes\":27000,\"pop\":41.5,\"poster\":\"https://i.example/a.jpg\",\"tmdb\":\"299534\"},"
             + "{\"id\":\"tt9140560\",\"type\":\"series\",\"name\":\"WandaVision\",\"year\":\"2021\"},{\"id\":\"nope\",\"type\":\"movie\",\"name\":\"No IMDb id\"},{\"id\":\"tt1\",\"type\":\"movie\",\"name\":\"\"}]},"
             + "{\"id\":\"empty\",\"name\":\"Empty\",\"titles\":[]},{\"id\":\"\",\"name\":\"No id\",\"titles\":[{\"id\":\"tt2\",\"name\":\"X\"}]}]}}}";
-        List<Catalog.Brand> b = Catalog.parseBrands(json, "dnp");
+        List<Catalog.Brand> b = Catalog.parseBrands(json).get("dnp");
         check("brands kept (empty and unnamed dropped)", b.size(), 1);
         check("titles kept (no IMDb id, no name dropped)", b.get(0).titles.size(), 2);
         check("title fields", b.get(0).titles.get(0).name + " " + b.get(0).titles.get(0).type + " " + b.get(0).titles.get(0).tmdb + " | " + b.get(0).titles.get(1).type, "Avengers: Endgame movie 299534 | series");
@@ -34,8 +34,23 @@ public class PlatformTest {
         check("row: a group, a kind, an order", b.get(0).list("", "mcu").size() + " " + b.get(0).list("series", "mcu").size() + " " + b.get(0).list("movie", "series").size() + " " + b.get(0).list("", "popular").get(0).name, "1 0 0 Avengers: Endgame");
         check("India's Hotstar tile", Catalog.service("jhs")[1], "Hotstar+");
         check("row: top rated needs votes", b.get(0).list("", "rated").size(), 1);
-        check("another platform has none", Catalog.parseBrands(json, "nfx").size(), 0);
-        check("broken file", Catalog.parseBrands("{\"platforms\":", "dnp").size(), 0);
+        check("another platform has none", Catalog.parseBrands(json).get("nfx"), null);
+        check("broken file", Catalog.parseBrands("{\"platforms\":").size(), 0);
+
+        String many = "{\"platforms\":{\"filmseries\":{\"brands\":["
+            + "{\"id\":\"hp\",\"name\":\"Harry Potter\",\"titles\":[{\"id\":\"tt1\",\"name\":\"Harry Potter and the Goblet of Fire\"}]},"
+            + "{\"id\":\"mcu\",\"name\":\"MCU\",\"titles\":[{\"id\":\"tt2\",\"name\":\"Spider-Man: No Way Home\"}]},"
+            + "{\"id\":\"sm\",\"name\":\"Spider-Man\",\"titles\":[{\"id\":\"tt3\",\"name\":\"Spider-Man 2\"}]},"
+            + "{\"id\":\"kgf\",\"name\":\"K.G.F\",\"titles\":[{\"id\":\"tt4\",\"name\":\"K.G.F: Chapter 1\"}]},"
+            + "{\"id\":\"am\",\"name\":\"Am\u00e9lie\",\"titles\":[{\"id\":\"tt5\",\"name\":\"X\"}]}]}}}";
+        List<Catalog.Brand> all = Catalog.parseBrands(many).get("filmseries");
+        String[][] asks = {{"harry pot", "hp"}, {"goblet of fire", "hp"}, {"spiderman", "sm"}, {"Spider man", "sm mcu"}, {"spider-man", "sm mcu"}, {"kgf", "kgf"}, {"K.G.F", "kgf"}, {"amelie", "am"}, {"otter", ""}, {"a", ""}, {"  ", ""}, {"--", ""}};
+        for (String[] q : asks) {
+            StringBuilder ids = new StringBuilder();
+            for (Catalog.Brand x : Catalog.findSeries(all, q[0])) ids.append(x.id).append(' ');
+            check("series search: " + q[0], ids.toString().trim(), q[1]);
+        }
+        check("a series knows its list", all.get(0).list, "filmseries");
 
         System.out.println(fails == 0 ? "all platform expectations pass" : fails + " FAILED");
         System.exit(fails == 0 ? 0 : 1);

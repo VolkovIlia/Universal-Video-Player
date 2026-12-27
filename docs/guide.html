@@ -11,7 +11,7 @@
 </div></header>
 
 <main><div class="layout">
-<aside class="toc"><a href="#install">Install</a><a href="#browse">Browse and play</a><a href="#favorites">Favorites and My list</a><a href="#addsite">Add your own site</a><a href="#remote">TV remote</a><a href="#touch">Phone and tablet</a><a href="#player">AnantPlayer</a><a href="#episodes">Episodes and skipping</a><a href="#cast">Cast to TV</a><a href="#subtitles">Subtitles</a><a href="#downloads">Downloads</a><a href="#simkl">Simkl</a><a href="#punchplay">PunchPlay</a><a href="#animelists">MyAnimeList and AniList</a><a href="#iptv">IPTV</a><a href="#addstream">Add a stream or playlist</a><a href="#sources">Sources</a><a href="#network">WARP and ad blocking</a><a href="#troubleshooting">Troubleshooting</a></aside>
+<aside class="toc"><a href="#install">Install</a><a href="#browse">Browse and play</a><a href="#favorites">Favorites and My list</a><a href="#addsite">Add your own site</a><a href="#remote">TV remote</a><a href="#touch">Phone and tablet</a><a href="#player">AnantPlayer</a><a href="#episodes">Episodes and skipping</a><a href="#cast">Cast to TV</a><a href="#subtitles">Subtitles</a><a href="#downloads">Downloads</a><a href="#simkl">Simkl</a><a href="#punchplay">PunchPlay</a><a href="#animelists">MyAnimeList and AniList</a><a href="#iptv">IPTV</a><a href="#mature">Mature channels</a><a href="#addstream">Add a stream or playlist</a><a href="#sources">Sources</a><a href="#network">WARP and ad blocking</a><a href="#troubleshooting">Troubleshooting</a></aside>
 <article>
 <h1>User guide</h1>
 <p class="sub">Everything you need to use AnantPlay on a TV or a phone.</p>
@@ -42,14 +42,18 @@ adb install -r AnantPlay-TV-vX.Y.Z.apk</code></pre>
 <h2 id="browse">Browse and play</h2>
 <p>The tabs are <b>Home</b>, <b>Movies</b>, <b>TV</b>, <b>Sports</b>, <b>Anime</b> and <b>IPTV</b>: on a rail down the left side on a TV (with Search on top, and WARP and Settings at the foot), along the bottom on a phone (Search, WARP and Settings are in the bar on top). They stay on every screen; pressing one from a title page or a list goes Home on that tab. On a phone, pull down at the top of a tab to load it again.</p>
 <p><b>Search</b> finds movies, series, channels and sites, by typing or by voice, with your recent searches under the box. On a TV it searches when you press <kbd>Enter</kbd> (the keyboard's Search key) and the remote lands on the first result; on a phone it searches as you type.</p>
-<p><b>Your country first:</b> Home opens with Movies and TV rows from your country, and the Movies and TV tabs open on your first language with a chip for each (India: Hindi, Tamil, Telugu...). Under a language chip come its <b>New</b> row (every release of the last year, newest first) and <b>Popular</b> row (the most voted for), then <i>All</i>, the whole list; the rows are refreshed every day. The country comes from the mobile network or the time zone; <i>Settings, Your country</i> changes it or turns it off.</p>
+<p><b>Only what is out:</b> a movie shows from its release day and a series from its first episode. Titles that are announced but not out yet are left out of every row, list and search, the big banner on Home included.</p>
+<p><b>Your country first:</b> Home opens with the newest Movies and TV in your country's languages, and the Movies and TV tabs open on your first language with a chip for each (India: Hindi, Tamil, Telugu...). Under a language chip come its <b>New</b> row (every release of the last year, newest first) and <b>Popular</b> row (the most voted for), then <i>All</i>, the whole list; the rows are refreshed every day. The country comes from the mobile network or the time zone; <i>Settings, Your country</i> changes it or turns it off.</p>
+<p><b>Language and genre together:</b> the Movies and TV tabs have two rows of chips. The first is the language (<i>All</i>, then your country's languages), the second the genre (<i>All</i> by default, then Action, Comedy...). Both apply at once: <i>Hindi</i> and <i>Action</i> lists Hindi action films, picked out of that language's most popular titles. With no language picked the genre row also has <i>New</i>. The Movies tab shows the <b>Platforms</b> and <b>Studios</b> rows above them, as Home does.</p>
+<p><b>AIOMetadata:</b> titles, lists and searches come from AIOMetadata, through the app's own public setup. Settings, AIOMetadata takes your own instead: the link an AIOMetadata page gives you once your setup is saved (https or stremio://). Title pages then show its pictures, the title's logo, the cast with photos and the age rating for your country, and Home shows the catalogs your setup puts on home, under your country's rows. Search asks it first. Leave the link empty to go back to the app's own.</p>
 <ul>
 <li><b>Sites</b> are the streaming sites from the sources you added (<a href="#sources">Sources</a>), grouped by what they carry. Pick one to open it. With no source added, each tab shows an <i>Add sources</i> button instead.</li>
 <li><b>Catalog rows</b> show what is new and popular. Pick a title (its page has a <i>Trailer</i> button), then <i>Watch on</i> a site. On a movie, pressing a site plays it there. On a series, pressing a site only picks it (it gets an outline and the button says <i>Watch on</i> that site); <i>Watch</i> then carries on where you stopped (the next episode after one you finished), or starts the first, and any episode in the list plays on the picked site (50 at a time, <i>Load more</i> for the rest): on sites your title-links source knows it opens the title's own page (or the episode you picked), on the others it searches for the name and opens the match. Anime titles list anime sites only, and the sites that open episodes directly come first.</li>
 <li><b>Platforms</b> (Home, Movies, TV) are the streaming services: pick one for rows of what is on it (Popular, Top rated, New, then a row per genre). Disney+ also has its brands on top (Disney, Pixar, Marvel, Star Wars, National Geographic). <b>Studios</b> and <b>Kids</b> on Home work the same way. A brand's page has its own rows (Marvel: MCU, Avengers, X-Men...) and <i>All / Movies / Series</i> chips.</li>
 <li>A row of titles shows 15; <b>More</b> at its end opens the whole list as a grid, in the same order.</li>
-<li><b>Continue watching</b> on Home brings back the last titles you opened.</li>
+<li><b>Continue watching</b> on Home brings back the last titles you played. A card opens the title's page, with <i>Resume</i> on the site you used (at your place, or the next episode) and <i>Restart</i> first; pick another site below to watch it there instead.</li>
 <li>Hold <kbd>OK</kbd> (long-press on a phone) on a site for favorites and mirrors.</li>
+<li><b>Your sites first:</b> on a title's page your favorites come first, then the sites you played the most titles on. To set the order yourself, hold a site there and pick <i>Move</i>: <kbd>Left</kbd> / <kbd>Right</kbd> moves it (<kbd>Up</kbd> / <kbd>Down</kbd> a row in a movie's grid) and <kbd>OK</kbd> places it; on a phone, tap the site it should go before. Your order is kept.</li>
 </ul>
 <p>When a site starts a video, AnantPlay takes it over and opens it in <b>AnantPlayer</b>. <kbd>Back</kbd> returns to the site, and the <b>AnantPlayer</b> button on the site's own player brings it back. Sites' "Join our Discord", "What's new" and donate pop-ups are closed for you.</p>
 
@@ -103,15 +107,16 @@ adb install -r AnantPlay-TV-vX.Y.Z.apk</code></pre>
 <table><tr><th>Button</th><th>What it does</th></tr>
 <tr><td>Previous, Next</td><td>The episode before or after this one (series and anime).</td></tr>
 <tr><td>Quality</td><td>The qualities the stream offers (with frame rate, for example <code>1080p60</code>), or the site's own quality list for sites that serve one playlist per quality. <i>Auto</i> stops at what the device plays smoothly; <i>Settings, Player, Highest quality</i> sets the limit yourself.</td></tr>
-<tr><td>Audio</td><td>The stream's audio tracks by language. The language you pick is remembered: the next videos start in it when they have it, otherwise in your device's language.</td></tr>
-<tr><td>SUB / DUB</td><td>Anime: switches between subtitled and dubbed in one press. The badge says which is playing, and each site remembers your pick.</td></tr>
+<tr><td>Language (ENG, HIN, SUB, DUB)</td><td>One button whose badge says what is playing. Movies and series: the video's own audio tracks, then the site's other languages (those load again); a video with one track lists the site's languages. Anime: Sub and Dub. The language you pick is remembered: the next videos start in it when they have it, otherwise in your device's language, and each site remembers its own pick.</td></tr>
 <tr><td>Episodes</td><td>A strip of episodes along the bottom, each with its picture and name, while the video keeps playing. The one playing is marked; pick another and it opens. For a live channel the same button is <i>Channels</i> (the channel's category in its country), for a movie <i>More to watch</i>. <kbd>Down</kbd> from the buttons opens it too; the button again, <kbd>Back</kbd> or a tap outside closes it.</td></tr>
 <tr><td>Servers</td><td>The site's own servers (see below).</td></tr>
-<tr><td>Subtitles</td><td>The stream's subtitles, <i>Search subtitles</i>, and <i>Settings</i> (size, position, color, background, timing).</td></tr>
+<tr><td>Subtitles</td><td>The stream's subtitles, <i>Search subtitles</i>, and <i>Settings</i> (size, position, color, background, timing). A file you pick is lined up with the speech by itself (<i>Syncing subtitles…</i> shows at the top); its timing is kept for that movie or episode, so the same file comes back lined up.</td></tr>
+<tr><td>Speed</td><td>0.5x to 2x.</td></tr>
 <tr><td>Download</td><td>Saves the movie, series or anime you are watching (see <a href="#downloads">Downloads</a>).</td></tr>
-<tr><td>More</td><td>Speed (0.5x to 2x), Sound boost (Volume boost and Dialog boost, each from 0 to 20, off at 0), Downloads, Zoom (Fit, Crop, which cuts the edges until the screen is full without squashing the picture, black bars inside the video included, and Stretch), Debug overlay and From the start. <i>Debug overlay</i> shows live numbers over the picture: size and frame rate, codec and whether the decoder is hardware or software, video and audio bitrate, network speed (last download, estimate, 30-second average, total), buffer, dropped frames, stream type and host, how long the video took to open, and memory. It stays on or off as you leave it.</td></tr>
+<tr><td>More</td><td>Sound boost (Volume boost and Dialog boost, each from 0 to 20, off at 0), Downloads, Zoom (Fit, Crop, which cuts the edges until the screen is full without squashing the picture, black bars inside the video included, and Stretch), Debug overlay and From the start. <i>Debug overlay</i> shows live numbers over the picture: size and frame rate, codec and whether the decoder is hardware or software, video and audio bitrate, network speed (last download, estimate, 30-second average, total), buffer, dropped frames, stream type and host, how long the video took to open, and memory. It stays on or off as you leave it. <i>Use the site's player</i> (videos from a site) turns AnantPlayer off and goes back to the page, whose own player carries on from the same minute.</td></tr>
 <tr><td>Cast, Full screen</td><td>Send the video to a TV (phone), and turn the phone.</td></tr></table>
-<div class="note">For live channels the −10 and +10 buttons and the progress bar are hidden, since there is nothing to seek in.</div>
+<p><b>Rather watch in the site's own player?</b> Turn off <i>Settings, Player, AnantPlayer</i> (or pick <i>Use the site's player</i> in the player's <i>More</i>). Videos then stay on the site; the <i>AnantPlayer</i> button on the page still moves one over when you want it. Switch it back on in the same place.</p>
+<div class="note">For live channels the −10 and +10 buttons and the progress bar are hidden, since there is nothing to seek in. On a phone the buttons are spread over the row, Quality and Download are in <i>More</i>, and Previous / Next sit beside the play button. While a video loads, the download speed shows under the spinner.</div>
 
 <h2 id="episodes">Episodes, skipping and servers</h2>
 <p><b>Episodes:</b> pick a series or anime episode from the catalog, or from the player's <b>Episodes</b>, <b>Previous</b> and <b>Next</b>. On sites whose episode addresses AnantPlay knows (34 TV and 22 anime sites) the episode opens directly; on the others AnantPlay opens the show's page and presses the episode in the site's own list, also when it sits behind the player's Episodes and Season menus. The new stream opens in AnantPlayer by itself.</p>
@@ -182,6 +187,23 @@ adb install -r AnantPlay-TV-vX.Y.Z.apk</code></pre>
 <li><b>+ Playlist</b> (top right) adds your own playlist or a single stream link.</li>
 </ul>
 
+<h2 id="mature">Mature channels</h2>
+<p>Everything adult (18+) lives on its own <b>18+</b> tab, which is hidden: nothing adult shows on the other tabs, in Home's Continue watching or in the IPTV categories. Two ways show the tab:</p>
+<ul>
+<li><b>For good:</b> tap the version line (or the heading) in <i>Settings, About</i> 10 times, like Android's developer options. 10 more taps turn it off again.</li>
+<li><b>Until the app closes:</b> hold <b>Menu</b> for 10 seconds on a tab screen (on a phone, hold the logo); a bar counts down. Hold again, or press <b>Lock 18+</b> on the tab, to hide it.</li>
+</ul>
+<p>The tab has three views on chips at the top:</p>
+<ul>
+<li><b>Live and videos:</b> its own Continue watching and Favorites, adult sites (press <b>+</b> to add one of yours; hold one to remove it), live TV channels, then videos in rows by kind and studio. A TV channel that plays from its own page opens that page for a moment and moves to AnantPlayer, so its link never goes stale.</li>
+<li><b>Movies</b> and <b>Series:</b> the streaming sites in one row, adult film studios, and the <b>Erotic</b> list.</li>
+</ul>
+<ol>
+<li>The first time, press <b>Sources</b> (top right of the tab), add the <b>AnantPlay index</b> if it is not added yet, and press its <b>Mature</b> row: that adds every 18+ list of the index at once and downloads them.</li>
+<li>Lists the index adds later join them by themselves, and lists it drops are removed.</li>
+<li><b>Your own 18+ playlist:</b> add it with <b>+ Playlist</b> like any other (see below). It gets its own row near the top of the IPTV tab, under the name you give it.</li>
+</ol>
+
 <h2 id="addstream">Add a stream or playlist</h2>
 <p>Press <b>+ Playlist</b> on the IPTV tab (or <i>Settings, Add a playlist or stream</i>), paste a link and press <i>Add</i>. Give it a name: that is its row on the IPTV tab. Two kinds of link work:</p>
 <table><tr><th>You paste</th><th>You get</th></tr>
@@ -201,7 +223,7 @@ adb install -r AnantPlay-TV-vX.Y.Z.apk</code></pre>
 <ol>
 <li>Open <i>Settings, Sources</i>. The <b>AnantPlay index</b> is listed there; press <i>Add this index</i>.</li>
 <li>Its sources appear below it, each with an <b>Add</b> button: streaming sites, channel playlists, title links. Add the ones you want; they download at once and refresh every 12 hours (<i>Settings, Sites, Refresh sources</i> does it now).</li>
-<li>Press a source again to remove it. 18+ sources are listed only after <i>Settings, IPTV, 18+</i> is switched on.</li>
+<li>Press a source again to remove it. 18+ lists show as one <b>Mature</b> row, and only while the 18+ tab is shown (see <a href="#mature">Mature channels</a>).</li>
 </ol>
 <p><b>Your own index:</b> <i>Add an index by link</i> takes a link to an <code>index.json</code> you host anywhere (a repository, a gist, your own server). The format is described in <a href="https://github.com/AnantPlay/index">AnantPlay/index</a>; an older <code>sources.txt</code> list (<code>label|url</code>, <code>@deeplinks|url</code>) works too.</p>
 <p>Updating from FMHYPlay 2.20.1 or older adds the index and the sources you had for you, once.</p>
@@ -209,6 +231,7 @@ adb install -r AnantPlay-TV-vX.Y.Z.apk</code></pre>
 <h2 id="network">WARP and ad blocking</h2>
 <p><b>WARP</b> (Settings, Connection) is a Cloudflare tunnel that carries only this app's traffic, with no VPN permission. It helps with networks that block sites or DNS. Addresses on your own network are never sent through it. Turn it off if a network does not allow it.</p>
 <p><b>If WARP says it cannot connect</b> (<i>Settings, WARP log</i> shows why): the first start signs up for a free WARP account with Cloudflare. AnantPlay looks for Cloudflare's address in several places at once and tries three times. If your network blocks DNS, open <i>Settings, WARP DNS</i> and type your internet provider's DNS addresses (they are on your router's status page); they are asked first. If the log says <i>HTTP 429</i>, Cloudflare is limiting sign-ups from your network: try again later or on another connection. WARP is optional: the app works without it, only blocked sites need it.</p>
+<p><b>Light pages</b> (<i>Settings, Sites</i>, on by default; on a TV also <kbd>Menu</kbd> on a site) makes sites open faster on slow TVs and connections: animated GIFs are skipped, background and preview videos are stopped before they download, motion effects end at once, animation drawn by script (moving backgrounds, canvas and 3D effects) runs at about 12 frames a second instead of 60, and very large film pictures are fetched in a smaller size. The video you play is never touched: only clips shorter than 10 minutes that start by themselves are stopped. On a Mac or PC only the motion and video parts apply. Turn it off if a site looks wrong.</p>
 <p><b>Ad block</b> blocks ad and tracker domains, pop-ups and redirects on every site, using a domain list that refreshes weekly. If a site breaks, turn it off for a moment in Settings.</p>
 
 <h2 id="troubleshooting">Troubleshooting</h2>

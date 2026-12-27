@@ -69,6 +69,8 @@ final class Warp {
                 ProcessBuilder pb = new ProcessBuilder(bin, App.app.getFilesDir().getPath()).redirectErrorStream(true);
                 String dns = App.prefs.getString("warpDns", "");   // DNS servers typed in Settings (your ISP's), asked first for Cloudflare's address
                 if (!dns.isEmpty()) pb.environment().put("WARP_DNS", dns);
+                String route = App.prefs.getString("route", "");   // test build: Opera region instead of WARP
+                if (!route.isEmpty()) pb.environment().put("WARP_OPERA", route);
                 p = pb.start();
                 synchronized (Warp.class) {
                     if (gen != mine) { p.destroy(); return; }
@@ -78,6 +80,12 @@ final class Warp {
                 String line;
                 while ((line = out.readLine()) != null && line.startsWith("LOG ")) log(line.substring(4));
                 if (line == null || !line.startsWith("READY ")) {
+                    if (line == null) {   // it said nothing: how it ended and which build ran, for a bug report (issue #20)
+                        String code = p.waitFor(3, java.util.concurrent.TimeUnit.SECONDS) ? String.valueOf(p.exitValue()) : "still running";
+                        java.io.File f = new java.io.File(bin);
+                        log("helper ended without a word: exit " + code + ", " + String.join("/", android.os.Build.SUPPORTED_ABIS)
+                            + ", " + f.length() + " bytes" + (f.canExecute() ? "" : ", not executable"));
+                    }
                     if (end(mine)) set(State.FAILED, line == null ? "helper exited" : line.replaceFirst("^FAIL ", ""));
                     p.destroy();
                     return;
@@ -86,13 +94,14 @@ final class Warp {
                     if (gen != mine) { p.destroy(); return; }
                     port = Integer.parseInt(line.substring(6).trim());
                 }
+                log("proxy port " + port);
                 // The web engine is loaded (and pointed at WARP) only once a site is opened: Home, the catalog, IPTV and the player
                 // don't use it, and it costs tens of MB. A site screen sets the route itself before its first page (WebActivity).
                 App.main.post(() -> { if (gen != mine) return; if (web) applyProxy(() -> { if (gen == mine) set(State.ON, ""); }); else set(State.ON, ""); });
                 // Keep draining output so the helper never blocks on a full pipe
                 while ((line = out.readLine()) != null) log(line.startsWith("LOG ") ? line.substring(4) : line);
                 if (end(mine)) set(State.FAILED, "helper stopped");
-            } catch (IOException | RuntimeException e) {
+            } catch (IOException | RuntimeException | InterruptedException e) {
                 if (p != null) p.destroy();
                 if (end(mine)) set(State.FAILED, String.valueOf(e.getMessage()));
             }
@@ -181,6 +190,7 @@ final class Warp {
 
     static void set(State s, String d) {
         log("state " + s + (d.isEmpty() ? "" : ": " + d));
+        if (s == State.FAILED && state != State.FAILED) App.connectionLost(R.string.warp_failed_restart);
         state = s;
         detail = d;
         App.main.post(() -> { for (Runnable r : new ArrayList<>(listeners)) r.run(); });
@@ -196,6 +206,15 @@ final class Warp {
                 r.run();
             }
         });
+    }
+
+    /** Like whenSettled, but also runs after maxMs when WARP is still connecting: the page opens without it, and WARP keeps trying. */
+    static void whenSettled(long maxMs, Runnable r) {
+        if (state != State.CONNECTING) { App.main.post(r); return; }
+        boolean[] ran = {false};   // both calls come on the main thread
+        Runnable once = () -> { if (!ran[0]) { ran[0] = true; r.run(); } };
+        whenSettled(once);
+        App.main.postDelayed(once, maxMs);
     }
 
     /** The proxy the native player uses for a host: WARP, unless it is off, bypassed for this site, or the host is on your own network. */

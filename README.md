@@ -18,7 +18,7 @@
   <a href="https://github.com/AnantPlay/android/releases/latest">Download</a> ·
   <a href="https://anantplay.github.io/android/">Documentation</a> ·
   <a href="https://anantplay.github.io/android/guide.html">User guide</a> ·
-  <a href="https://buymeacoffee.com/rohit267">Support</a>
+  <a href="https://ko-fi.com/champdev">Support</a>
 </p>
 
 <p align="center">
@@ -27,17 +27,44 @@
 
 ## What it does
 
+**Watch**
 - Turns a site address into a channel: enter `pornhub.com` or `sxyprn.net`, then browse its real catalog with search, categories, tags and filters
-- Plays the stream a site starts in a hardware-accelerated player, with the site's servers, qualities, episodes and Sub / Dub as player buttons
-- Works with a TV remote and with touch; blocks ads and pop-ups
-- Resumes where you stopped on any site, skips intros, finds subtitles in any language
+- Opens the sites you add, finds the video a page starts and plays it in **AnantPlayer**, a hardware-accelerated player. On Auto it opens by itself, on Manual when you press its button, and Off leaves you the site's own player
+- The site's servers, qualities, episodes and languages (Sub / Dub on anime) become player buttons; Previous / Next episode, skip intro, speed, zoom, volume and dialog boost, picture in picture
+- **Ambient light**: the empty strips around a wide film glow in the colors of the picture next to them
+- Resumes where you stopped, on any site, in the language you picked for that title; Continue watching says how much is left, and the player says when the film ends
+
+**Find**
+- Home, Movies, TV, Anime, Kids and Sports tabs: new, popular, top rated and classic titles in your country's languages, streaming services and studios; only titles that are already out
+- **Film series** as one tile each, hundreds of them: Marvel, Harry Potter, Scary Movie, Wrong Turn, Dhoom and more, by kind
+- **Kids tab**: films rated for all ages, children's shows, film series and your country's live kids channels
+- Language and genre chips that work together, with 27 genres for anime; one search for titles, film series, channels and sites, by typing or by voice
+- Title pages with ratings, cast, age rating, trailer and similar titles; pick the site to watch on, your most used first
+- Live sports: what is on now and what is coming up
+- Favorites and My list
+
+**Subtitles, downloads, cast**
+- Subtitles in any language: the stream's own, search across several sources, your own addon, automatic sync to the speech, size / color / position
 - Downloads movies and episodes (HLS and DASH) as seekable MP4 files
 - Casts from the phone to a TV (AnantPlay, Chromecast or DLNA); the phone becomes the remote
-- IPTV from playlists, Xtream Codes or Stalker portals you add
-- Optional in-app Cloudflare WARP, no VPN permission, no root
-- Ships with no sites or channels: you add sources in *Settings, Sources*. No account, no analytics
 
-Everything else is in the [user guide](https://anantplay.github.io/android/guide.html).
+**IPTV**
+- Playlists, single streams, Xtream Codes and Stalker portals you add; categories, countries, language chips, pins and favorites
+- Offline channels are checked and hidden; an optional Mature category, off by default
+
+**Sites and network**
+- Works with a TV remote (focus or pointer) and with touch
+- Blocks ads, pop-ups and redirects; **Light pages** skips GIFs, background clips and page animation so sites open faster on weak TVs, and the app gets lighter by itself on 1 GB TVs
+- Optional in-app route for blocked sites: Cloudflare WARP, or Opera in Europe, the Americas or Asia. No VPN permission, no root
+- Fixes for a site arrive on their own, without an app update
+
+**Yours**
+- Ships with no sites or channels: you add sources in *Settings, Sources*, or your own site or index
+- Sync with Simkl, PunchPlay, MyAnimeList and AniList; your own AIOMetadata setup for titles and lists
+- In English, Hindi, Spanish, Portuguese, German, Arabic and Indonesian. No account, no analytics. Updates itself
+- Also for [Mac](https://github.com/AnantPlay/mac/releases/latest) and [Windows](https://github.com/AnantPlay/windows/releases/latest)
+
+How each of these works is in the [user guide](https://anantplay.github.io/android/guide.html).
 
 ## Install
 
@@ -58,7 +85,7 @@ Details in the [build guide](https://anantplay.github.io/android/build.html). AD
 
 ## Support
 
-AnantPlay is free and made in spare time. If it is useful to you: [Buy me a coffee](https://buymeacoffee.com/rohit267) or [PayPal](https://paypal.me/champdev).
+AnantPlay is free and made in spare time. If it is useful to you: [support it on Ko-fi](https://ko-fi.com/champdev).
 
 ## Legal
 

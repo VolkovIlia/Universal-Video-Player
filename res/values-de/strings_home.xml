@@ -75,6 +75,11 @@
     <string name="home_later">Später</string>
     <string name="home_connection">Verbindung</string>
     <string name="home_warp_help">Cloudflare-Tunnel, nur in dieser App. Umgeht Sperren von Provider und DNS.</string>
+    <string name="home_route">Route</string>
+    <string name="home_route_help">WARP: Seiten sehen dein eigenes Land. Opera: Seiten sehen die Region, die du wählst.</string>
+    <string name="home_route_europe">Opera Europa</string>
+    <string name="home_route_americas">Opera Amerika</string>
+    <string name="home_route_asia">Opera Asien</string>
     <string name="home_ad_block">Werbeblocker</string>
     <string name="home_ad_block_help">Blockiert Werbedomains, Pop-ups und Weiterleitungen auf jeder Seite.</string>
     <string name="home_cast_title">Auf diesen TV streamen</string>
@@ -87,6 +92,8 @@
     <string name="home_address_bar_help_phone">Zeigt die Adresse der Seite oben auf Websites. Tipp sie an, um eine andere Adresse oder eine Suche einzugeben.</string>
     <string name="home_on">An</string>
     <string name="home_off">Aus</string>
+    <string name="home_player_auto">Auto</string>
+    <string name="home_player_manual">Manuell</string>
     <string name="home_cursor_on_sites">Cursor auf Seiten</string>
     <string name="home_cursor_help">Die Pfeiltasten bewegen einen runden Cursor. Halte OK 5 s auf einer Seite gedrückt, um umzuschalten.</string>
     <string name="home_cursor_look">Cursor-Aussehen</string>
@@ -118,8 +125,10 @@
     <string name="home_clear_mylist_title">Meine Liste leeren?</string>
     <string name="home_clear_mylist_msg">Entfernt alle %1$d Titel, die du gespeichert hast.</string>
     <string name="home_mylist_cleared">Meine Liste geleert</string>
-    <string name="home_adult">Erwachsenensender</string>
-    <string name="home_adult_help">Zeigt die Kategorie Erwachsene im IPTV-Tab. Standardmäßig aus.</string>
+    <string name="home_native_player">AnantPlayer</string>
+    <string name="home_native_player_help">Auto: Ein Video, das auf einer Seite startet, wechselt in den AnantPlayer, und die App sucht den Titel auf der Seite und drückt für dich auf Abspielen. Manuell: Abspielen wird weiter für dich gedrückt, aber die Seite spielt das Video; der AnantPlayer-Knopf holt es herüber. Aus: Die Seite läuft für sich wie im Browser: kein AnantPlayer-Knopf, nichts wird für dich gedrückt.</string>
+    <string name="home_light_pages">Leichte Seiten</string>
+    <string name="home_light_pages_help">Seiten öffnen schneller: animierte GIFs werden übersprungen, Hintergrund- und Vorschauvideos nicht geladen, Bewegungseffekte enden sofort und riesige Filmbilder kommen kleiner. Ausschalten, wenn eine Seite falsch aussieht.</string>
     <string name="home_none">Keine</string>
     <string name="home_add_playlist_help">Füg eine Playlist oder einen einzelnen Stream-Link (.m3u8) ein oder melde dich mit Xtream an. Jede Playlist bekommt im IPTV-Tab ihre eigene Reihe.</string>
     <string name="home_playlist_channels_one">%1$d Sender. Drücken zum Entfernen.</string>
@@ -233,8 +242,27 @@
     <string name="home_animation">Animation</string>
     <string name="home_kids">Kinder</string>
     <string name="home_studios">Studios</string>
+    <string name="home_film_series">Filmreihen</string>
     <string name="home_top_rated">Bestbewertet</string>
+    <string name="home_classics">Klassiker</string>
+    <string name="home_language_sites">Seiten: %1$s</string>
+    <string name="home_studios_platforms">Studios &amp; Plattformen</string>
     <string name="home_documentaries">Dokus</string>
     <string name="home_swipe_controls">Wischen für Helligkeit und Lautstärke</string>
     <string name="home_swipe_controls_help">Links im Bild nach oben oder unten wischen für die Helligkeit, rechts für die Lautstärke</string>
+    <string name="subs_subdl">SubDL-Schlüssel</string>
+    <string name="subs_subdl_help">Dein eigener kostenloser Schlüssel von subdl.com (Account, API): Untertitel von SubDL kommen zur Suche dazu. Leer = aus.</string>
+    <string name="subs_subsource">Subsource-Schlüssel</string>
+    <string name="subs_subsource_help">Dein eigener kostenloser Schlüssel von subsource.net (Dashboard, API): Untertitel von Subsource kommen zur Suche dazu. Leer = aus.</string>
+    <string name="subs_key_added">Hinzugefügt</string>
+    <string name="home_live_now">Jetzt live</string>
+    <string name="home_coming_up">Demnächst</string>
+    <string name="home_live_badge">LIVE</string>
+    <string name="home_event_sites">%1$d Seiten</string>
+    <string name="home_sports_channels">Sportsender</string>
+    <string name="aio_help">Dein eigener AIOMetadata-Link (von seiner Configure-Seite): Titelseiten bekommen Bilder, Logo, Besetzung und Altersfreigabe von dort, die Startseite seine Kataloge. Leer: die öffentliche Einrichtung der App.</string>
+    <string name="aio_bad">Dieser Link funktioniert nicht. Füge den Manifest-Link ein, den AIOMetadata nach dem Speichern deiner Einstellungen anzeigt.</string>
+    <string name="aio_default">Eingebaut</string>
+    <string name="home_min_left">noch %1$d Min.</string>
+    <string name="home_hour_min_left">noch %1$d Std. %2$d Min.</string>
 </resources>

@@ -2,6 +2,7 @@ package me.champdev.weblock;
 
 import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
+import android.os.SystemClock;
 import android.text.Editable;
 import android.text.InputType;
 import android.text.TextUtils;
@@ -93,8 +94,9 @@ public class IptvActivity extends Home {
         filters.setOrientation(LinearLayout.VERTICAL);
         root.addView(filters, new LinearLayout.LayoutParams(-1, -2));
 
-        // Square tiles, 6 across on a TV and 3 on a phone
-        int cols = App.tv ? 6 : 3, gap = dp(gapDp);
+        // Square tiles, 6 across on a TV and 3 on a phone; a video group gets fewer, wider tiles (covers fill them)
+        boolean vod = "adultrow".equals(type);
+        int cols = vod ? across(4, 2, 260) : across(6, 3, 150), gap = dp(gapDp);
         cell = (winW() - 2 * side - gap * (cols - 1)) / cols - 1;
         list = new GridView(this);
         list.setNumColumns(cols);
@@ -119,11 +121,14 @@ public class IptvActivity extends Home {
 
             @Override public long getItemId(int i) { return i; }
 
-            @Override public View getView(int i, View v, ViewGroup parent) { View t = channelTile(shown.get(i), v, cell); t.setLayoutParams(new AbsListView.LayoutParams(cell, cell)); return t; }
+            @Override public View getView(int i, View v, ViewGroup parent) { View t = channelTile(shown.get(i), v, cell, vod); t.setLayoutParams(new AbsListView.LayoutParams(cell, vod ? cell * 9 / 16 : cell)); return t; }
         };
         list.setAdapter(adapter);
-        list.setOnItemClickListener((a, v, i, id) -> Iptv.play(this, shown.get(i)));
-        list.setOnItemLongClickListener((a, v, i, id) -> { star(shown.get(i)); return true; });
+        list.setOnItemClickListener((a, v, i, id) -> {
+            if (SystemClock.uptimeMillis() - rightClickAt < 1000) return;   // the release of a right click, not a click
+            Iptv.play(this, shown.get(i), new ArrayList<>(shown));   // the grid as filtered: the player goes through the same channels
+        });
+        list.setOnItemLongClickListener((a, v, i, id) -> { star(shown.get(i)); return true; });   // a right click too (Home)
         root.addView(list, new LinearLayout.LayoutParams(-1, 0, 1));
         setContentView(withNav(root));
 
@@ -163,8 +168,8 @@ public class IptvActivity extends Home {
     void chips() {
         pinState();
         filters.removeAllViews();
-        chipRow(App.t(R.string.iptv_all_categories), counts(true), category, true, v -> { category = v; chips(); filter(query); });
-        chipRow(App.t(R.string.iptv_all_languages), counts(false), language, false, v -> { language = v; chips(); filter(query); });
+        chipRow(App.t(R.string.iptv_all_categories), counts(true), category, true, v -> { category = v; pinState(); filter(query); });
+        chipRow(App.t(R.string.iptv_all_languages), counts(false), language, false, v -> { language = v; pinState(); filter(query); });
     }
 
     /** The categories (as shown) or languages in this list, ranked like the IPTV tab: Iptv.categoryRank / Iptv.rankLanguages. */
@@ -188,18 +193,24 @@ public class IptvActivity extends Home {
         LinearLayout row = row(filters);
         values.add(0, "");
         TextView picked = null;
+        List<TextView> inRow = new ArrayList<>();
         for (String v : values) {
-            TextView c = chip(x -> pick.accept(v));
+            // a pick restyles the row in place: rebuilding it took the chip the remote was on away, and the focus fell to the search box
+            TextView c = chip(x -> { pick.accept(v); for (int i = 0; i < inRow.size(); i++) style(inRow.get(i), values.get(i).equals(v)); });
             c.setText(v.isEmpty() ? allLabel : cats ? groupName(v) : v);
-            boolean on = v.equals(now);
-            c.setTextColor(on ? Color.WHITE : TEXT);
-            c.setBackground(rounded(on ? ACCENT : CARD, dp(22)));
+            style(c, v.equals(now));
             row.addView(c);
-            if (on && !v.isEmpty()) picked = c;
+            inRow.add(c);
+            if (v.equals(now) && !v.isEmpty()) picked = c;
         }
-        // Keep the chosen chip in view (the row is rebuilt after each pick)
+        // Keep the chosen chip in view when the screen opens on one
         TextView keep = picked;
         if (keep != null) row.post(() -> ((android.widget.HorizontalScrollView) row.getParent()).scrollTo(Math.max(0, keep.getLeft() - dp(40)), 0));
+    }
+
+    void style(TextView c, boolean on) {
+        c.setTextColor(on ? Color.WHITE : TEXT);
+        c.setBackground(rounded(on ? ACCENT : CARD, dp(22)));
     }
 
     boolean matches(Iptv.Channel c) {

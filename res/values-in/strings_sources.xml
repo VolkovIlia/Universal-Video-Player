@@ -18,6 +18,7 @@
     <string name="sources_title_links">Tautan judul</string>
     <string name="sources_type_sites">Situs</string>
     <string name="sources_type_playlist">Saluran</string>
+    <string name="sources_lists">%1$d daftar</string>
     <string name="sources_type_deeplinks">Tautan judul</string>
     <string name="sources_add_index">Tambah indeks lewat tautan</string>
     <string name="sources_add_index_help">Daftar sumber yang di-host seseorang: index.json atau sources.txt lama</string>
@@ -33,4 +34,7 @@
     <string name="sources_notice_title">FMHYPlay sekarang AnantPlay</string>
     <string name="sources_notice_msg">Situs dan saluran sekarang berasal dari sumber yang kamu pilih di Setelan, Sumber. Sumbermu sudah ditambahkan.</string>
     <string name="sources_notice_open">Buka Sumber</string>
+    <string name="sources_type_events">Acara</string>
+    <string name="sources_bad_link">Ini bukan alamat web: perlu nama situs, seperti example.com</string>
+    <string name="sources_not_index">Tidak ada daftar sumber di tautan ini (atau tidak bisa dibuka). Periksa tautannya</string>
 </resources>

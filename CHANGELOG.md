@@ -2,15 +2,17 @@
 
 Only the current version is kept here: each `vX.Y.Z` tag publishes the TV and Android APKs, and this section becomes the release notes.
 
-## 2.24.0
+## 2.36.0
 
 ### ✨ New
-- **MyAnimeList and AniList.** *Settings, Player*: connect your account on its own sign-in page. An anime episode you watch to 80% in the player sets your progress there, and the last episode completes the show.
-- **Subtitle addon.** *Settings, Player, Subtitle addon*: a Stremio subtitle addon to ask before OpenSubtitles, for a language OpenSubtitles lacks.
-- **Sinhala subtitles** draw with a bundled Sinhala font on devices that have none, and a subtitle the addon is still making is asked for again. From dictationb1's pull request #34.
-- **The loading cats are back, if you want them:** *Settings, Sites, Loading screen, Cats*. The spinner stays the default, and the cats stay off when the device's animations are off.
+- **Film series in the 18+ tab**: a row of its own under Movies, with more than 20 collections, from vintage classics to today's. Search finds them too while 18+ is shown.
+- **More film series on Movies**: a Dark & Twisted section (Sin City, erotic thrillers, femme fatales, Dracula and more). American Pie moved to the 18+ tab.
+
+### 🔧 Changed
+- **Movies and TV** open on the services at the top, so Studios and Film series are in view instead of scrolled away.
 
 ### 🐛 Fixed
+- **Search froze for seconds after Enter**: sites, channels and film series are now looked up in the background, and the remote stays on the card you moved to while more results come in.
 - **A slow TV no longer drops a video back to the feed after a failed start.** The player keeps retrying the stream, then the channel asks the page for a fresh signed URL up to four times before showing an error. A stream that ends before its first frame is treated the same way.
 - **Pornhub and similar pages keep every direct quality.** Their one-URL-per-quality lists are handed to the player, so Quality offers 1080p, 720p, 480p and 240p and switches in place without reopening the page.
 - **Catalogues have their own shelf above the videos.** Model, category, genre, channel and search cards are labelled from generic URL semantics; a catalogue opened once teaches its route for the next visit. The video grid only contains videos.

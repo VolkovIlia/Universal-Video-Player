@@ -19,7 +19,7 @@ import java.util.List;
 final class Sources {
     /** The one address built into the app, listed in Settings, Sources and added only when the user asks. */
     static final String INDEX = "https://raw.githubusercontent.com/AnantPlay/index/main/index.json";
-    static final String SITES = "sites", PLAYLIST = "playlist", DEEPLINKS = "deeplinks";
+    static final String SITES = "sites", PLAYLIST = "playlist", DEEPLINKS = "deeplinks", EVENTS = "events";
     static final long REFRESH = 12L * 3600 * 1000, LINKS_REFRESH = 3600_000L;
 
     static final class Source {
@@ -28,7 +28,7 @@ final class Sources {
 
         /** A type this version can read; others are listed greyed out. */
         boolean known() {
-            return type.equals(SITES) || type.equals(PLAYLIST) || type.equals(DEEPLINKS);
+            return type.equals(SITES) || type.equals(PLAYLIST) || type.equals(DEEPLINKS) || type.equals(EVENTS);
         }
 
         JSONObject json() throws JSONException {
@@ -169,6 +169,13 @@ final class Sources {
         return false;
     }
 
+    /** The 18+ channel lists an index offers: Settings shows them as one Mature entry, added and removed together. */
+    static List<Source> mature(String indexUrl) {
+        List<Source> out = new ArrayList<>();
+        for (Source s : listed(indexUrl)) if (s.adult && s.known()) out.add(s);
+        return out;
+    }
+
     // ---- files ----
 
     static File file(String url, String ext) {
@@ -217,19 +224,34 @@ final class Sources {
         fetch(url, indexFile(url), "index");
         List<Source> listed = listed(url);
         if (listed.isEmpty()) return false;
-        List<Source> all = added();
+        List<Source> all = added(), gone = new ArrayList<>();
+        boolean moved = follow(all, listed, url, gone);
+        for (Source s : gone) { data(s).delete(); if (!s.languages.isEmpty()) langData(s).delete(); }
+        save(all);
+        if (moved) changed();
+        return true;
+    }
+
+    /**
+     * The sources added from index `url` follow what it lists now: a list that moved or was renamed is updated, one it
+     * dropped (dead, or not what it said) is removed, and while any of its 18+ lists is added (one Mature entry in
+     * Settings) a new 18+ list joins them. `gone` gets the ones whose files are stale. True if anything changed.
+     */
+    static boolean follow(List<Source> all, List<Source> listed, String url, List<Source> gone) {
         boolean moved = false;
         for (int i = 0; i < all.size(); i++) {
             Source s = all.get(i), l = null;
             if (!s.index.equals(url)) continue;
             for (Source x : listed) if (x.id.equals(s.id)) l = x;
-            if (l == null || !l.url.equals(s.url) && contains(all, l.url)) continue;
-            if (!l.url.equals(s.url)) { data(s).delete(); moved = true; }
+            if (l == null) { gone.add(s); all.remove(i--); moved = true; continue; }
+            if (!l.url.equals(s.url) && contains(all, l.url)) continue;
+            if (!l.url.equals(s.url)) { gone.add(s); moved = true; }
             all.set(i, l);
         }
-        save(all);
-        if (moved) changed();
-        return true;
+        boolean mature = false;
+        for (Source s : all) mature |= s.adult && s.index.equals(url);
+        if (mature) for (Source l : listed) if (l.adult && l.known() && !contains(all, l.url)) { all.add(l); moved = true; }
+        return moved;
     }
 
     static boolean fetch(Source s) {
@@ -254,8 +276,43 @@ final class Sources {
         boolean c = false;
         if (type == null) for (String i : indexes()) fetchIndex(i);
         for (Source s : added()) if (type == null || s.type.equals(type)) c |= fetch(s);
-        if (c) changed();
+        if (c && !EVENTS.equals(type)) changed();   // events are read from their file at every draw: nothing to forget
         return c;
+    }
+
+    /**
+     * Sports events are a kind of source this version brought: whoever has the AnantPlay index gets its events list added once,
+     * like its other lists were when the index was added. Removing it in Settings, Sources is final. Off the main thread.
+     */
+    static void offerEvents() {
+        if (App.prefs.getBoolean("eventsOffered", false) || !indexes().contains(INDEX)) return;
+        boolean seen = false;
+        for (Source s : listed(INDEX)) seen |= s.type.equals(EVENTS);
+        if (!seen) fetchIndex(INDEX);   // the copy on disk is from before the index listed one
+        for (Source s : listed(INDEX)) {
+            if (!s.type.equals(EVENTS) || !s.isDefault) continue;
+            if (!isAdded(s.url)) add(s);
+            App.prefs.edit().putBoolean("eventsOffered", true).apply();
+        }
+    }
+
+    /** Every added events source together, scored for your country. */
+    static List<Events.Event> events() {
+        List<Events.Event> out = new ArrayList<>();
+        for (Source s : added(EVENTS)) out.addAll(Events.parse(read(data(s)), System.currentTimeMillis() / 1000, App.region()));
+        return out;
+    }
+
+    static final long EVENTS_REFRESH = 15 * 60_000L;   // the lists are rebuilt every half hour
+    private static long eventsAsked;
+
+    /** Time to look again: an events list older than 15 minutes, or sports events not offered yet. At most one look per 15 minutes. */
+    static boolean eventsDue() {
+        if (System.currentTimeMillis() - eventsAsked < EVENTS_REFRESH) return false;
+        boolean due = !App.prefs.getBoolean("eventsOffered", false) && indexes().contains(INDEX);
+        for (Source s : added(EVENTS)) due |= old(data(s), EVENTS_REFRESH);
+        if (due) eventsAsked = System.currentTimeMillis();
+        return due;
     }
 
     /** Title links change often: at app start when older than an hour. Off the main thread. */

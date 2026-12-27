@@ -22,7 +22,9 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"sync"
 	"time"
 
 	"golang.org/x/crypto/curve25519"
@@ -49,13 +51,40 @@ func main() {
 	if len(os.Args) < 2 {
 		fail("usage: warp <stateDir>")
 	}
-	go func() { io.Copy(io.Discard, os.Stdin); os.Exit(0) }()
+	// Ends with the app: its parent changes once the app is gone. Not by watching stdin: some devices (issue #20) hand it over
+	// closed or unreadable, and the helper quit at once without a word ("helper exited").
+	go func() {
+		if runtime.GOOS == "windows" { // a Windows parent's id stays after it ends: its closed stdin says it instead
+			io.Copy(io.Discard, os.Stdin)
+			os.Exit(0)
+		}
+		parent := os.Getppid()
+		for range time.Tick(2 * time.Second) {
+			if os.Getppid() != parent {
+				os.Exit(0)
+			}
+		}
+	}()
 	// Static Linux builds don't know Android's CA store (moved into the Conscrypt APEX on Android 14)
 	if os.Getenv("SSL_CERT_DIR") == "" {
 		os.Setenv("SSL_CERT_DIR", "/apex/com.android.conscrypt/cacerts:/system/etc/security/cacerts")
 	}
 
 	addDNS(os.Getenv("WARP_DNS")) // DNS servers the user typed in Settings (their ISP's, from the router), asked first
+
+	if region := os.Getenv("WARP_OPERA"); region != "" { // test: Opera's browser proxies instead of WARP
+		d, err := opera(region)
+		if err != nil {
+			fail(err.Error())
+		}
+		info, err := exitInfo(d.DialContext)
+		if err != nil {
+			fail("opera: " + err.Error())
+		}
+		log(info)
+		serve(d.DialContext)
+		return
+	}
 
 	path := filepath.Join(os.Args[1], "warp.json")
 	acc, err := load(path)
@@ -75,13 +104,18 @@ func main() {
 		save(path, acc)
 	}
 
+	serve(tnet.DialContext)
+}
+
+// serve answers the app's proxy requests, every connection made with dial (through WARP, or the test's Opera route).
+func serve(dial func(ctx context.Context, network, addr string) (net.Conn, error)) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		fail(err.Error())
 	}
 	fmt.Printf("READY %d\n", ln.Addr().(*net.TCPAddr).Port)
-	tr := &http.Transport{DialContext: tnet.DialContext, MaxIdleConnsPerHost: 8, IdleConnTimeout: 60 * time.Second}
-	http.Serve(ln, &proxy{tnet: tnet, rp: &httputil.ReverseProxy{Director: func(*http.Request) {}, Transport: tr, FlushInterval: -1}})
+	tr := &http.Transport{DialContext: dial, MaxIdleConnsPerHost: 8, IdleConnTimeout: 60 * time.Second}
+	http.Serve(ln, &proxy{dial: dial, rp: &httputil.ReverseProxy{Director: func(*http.Request) {}, Transport: tr, FlushInterval: -1}})
 }
 
 func fail(msg string) {
@@ -177,44 +211,104 @@ func register(timeout time.Duration) (*account, error) {
 	}, nil
 }
 
-// up starts WireGuard and tries endpoints (last working one first) until traffic flows.
+// tunnel is one WireGuard device aimed at one endpoint.
+type tunnel struct {
+	dev  *device.Device
+	tnet *netstack.Net
+	ep   string
+}
+
+// start brings up a WireGuard device towards one endpoint; nil when it could not be set up.
+func start(addrs, dns []netip.Addr, priv, peer []byte, ep string) *tunnel {
+	tun, tnet, err := netstack.CreateNetTUN(addrs, dns, 1280)
+	if err != nil {
+		log("tun " + ep + ": " + err.Error())
+		return nil
+	}
+	dev := device.NewDevice(tun, androidBind{conn.NewStdNetBind().(*conn.StdNetBind)}, device.NewLogger(device.LogLevelSilent, ""))
+	cfg := fmt.Sprintf("private_key=%s\nreplace_peers=true\npublic_key=%s\nendpoint=%s\nallowed_ip=0.0.0.0/0\nallowed_ip=::/0\npersistent_keepalive_interval=25\n",
+		hex.EncodeToString(priv), hex.EncodeToString(peer), ep)
+	if err := dev.IpcSet(cfg); err != nil {
+		log("config " + ep + ": " + err.Error())
+		dev.Close()
+		return nil
+	}
+	if err := dev.Up(); err != nil {
+		log("up " + ep + ": " + err.Error())
+	}
+	return &tunnel{dev, tnet, ep}
+}
+
+// Waits for traffic through an endpoint: the one that worked last time gets a short look alone, the rest are tried all at once.
+const knownWait, fanWait = 3 * time.Second, 6 * time.Second
+
+// up starts WireGuard and keeps the first endpoint that carries traffic. The one that worked last time goes first, alone (a
+// reachable one answers within a second or two); if it does not, every endpoint is tried at the same time, each in its own
+// tunnel, so nine silent ones cost one wait (6 s) and not nine in a row (54 s).
 func up(a *account) (*netstack.Net, string, error) {
 	addrs := []netip.Addr{netip.MustParseAddr(a.V4)}
 	if v6, err := netip.ParseAddr(a.V6); err == nil {
 		addrs = append(addrs, v6)
 	}
 	dns := []netip.Addr{netip.MustParseAddr("1.1.1.1"), netip.MustParseAddr("1.0.0.1")}
-	tun, tnet, err := netstack.CreateNetTUN(addrs, dns, 1280)
-	if err != nil {
-		return nil, "", err
-	}
-	dev := device.NewDevice(tun, androidBind{conn.NewStdNetBind().(*conn.StdNetBind)}, device.NewLogger(device.LogLevelSilent, ""))
 	priv, _ := base64.StdEncoding.DecodeString(a.PrivateKey)
 	peer, _ := base64.StdEncoding.DecodeString(a.PeerKey)
-	list := endpoints
 	if a.Endpoint != "" {
-		list = append([]string{a.Endpoint}, endpoints...)
+		if t := start(addrs, dns, priv, peer, a.Endpoint); t != nil {
+			if err := works(t.tnet, knownWait); err == nil {
+				return t.tnet, t.ep, nil
+			} else {
+				log("check " + t.ep + ": " + err.Error())
+			}
+			t.dev.Close()
+		}
 	}
-	for _, ep := range list {
-		cfg := fmt.Sprintf("private_key=%s\nreplace_peers=true\npublic_key=%s\nendpoint=%s\nallowed_ip=0.0.0.0/0\nallowed_ip=::/0\npersistent_keepalive_interval=25\n",
-			hex.EncodeToString(priv), hex.EncodeToString(peer), ep)
-		if err := dev.IpcSet(cfg); err != nil {
-			return nil, "", err
-		}
-		if err := dev.Up(); err != nil {
-			log("up " + ep + ": " + err.Error())
-		}
-		if err := works(tnet); err != nil {
-			log("check " + ep + ": " + err.Error())
-		} else {
-			return tnet, ep, nil
+	var mu sync.Mutex
+	var all []*tunnel
+	done := false
+	ch := make(chan *tunnel, len(endpoints))
+	for _, ep := range endpoints {
+		go func(ep string) {
+			t := start(addrs, dns, priv, peer, ep)
+			if t == nil {
+				ch <- nil
+				return
+			}
+			mu.Lock()
+			if done { // another one won while this one was starting
+				mu.Unlock()
+				t.dev.Close()
+				ch <- nil
+				return
+			}
+			all = append(all, t)
+			mu.Unlock()
+			if err := works(t.tnet, fanWait); err != nil {
+				log("check " + ep + ": " + err.Error())
+				ch <- nil
+				return
+			}
+			ch <- t
+		}(ep)
+	}
+	for range endpoints {
+		if t := <-ch; t != nil {
+			mu.Lock()
+			done = true
+			for _, o := range all { // the others stop now: a server follows the last handshake it saw
+				if o != t {
+					o.dev.Close()
+				}
+			}
+			mu.Unlock()
+			return t.tnet, t.ep, nil
 		}
 	}
 	return nil, "", errors.New("no WARP endpoint reachable")
 }
 
-func works(tnet *netstack.Net) error {
-	c := &http.Client{Timeout: 6 * time.Second, Transport: &http.Transport{DialContext: tnet.DialContext}}
+func works(tnet *netstack.Net, wait time.Duration) error {
+	c := &http.Client{Timeout: wait, Transport: &http.Transport{DialContext: tnet.DialContext}}
 	resp, err := c.Get("https://www.cloudflare.com/cdn-cgi/trace")
 	if err != nil {
 		return err
@@ -233,7 +327,7 @@ func log(msg string) {
 }
 
 type proxy struct {
-	tnet *netstack.Net
+	dial func(ctx context.Context, network, addr string) (net.Conn, error)
 	rp   *httputil.ReverseProxy
 }
 
@@ -243,7 +337,7 @@ func (p *proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-	remote, err := p.tnet.DialContext(ctx, "tcp", r.Host)
+	remote, err := p.dial(ctx, "tcp", r.Host)
 	cancel()
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadGateway)

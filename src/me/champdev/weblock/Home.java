@@ -43,8 +43,9 @@ import java.util.Map;
 public class Home extends Activity {
     // One accent, kept for play and progress; everything else is ink, two card tones and two text tones
     static final int BG = 0xFF0E0C13, CARD = 0xFF1A1721, CARD_HI = 0xFF282431, NAV = 0xFF131019, ACCENT = 0xFFFF3B5C, TEXT = 0xFFF4F2F7, MUTED = 0xFF9690A3;
-    // Decoded pictures: a sixth of the app's memory (it was a fixed 24 MB, about 17 posters, so scrolling back decoded them all again)
-    static final LruCache<String, Bitmap> images = new LruCache<String, Bitmap>((int) Math.min(Runtime.getRuntime().maxMemory() / 6, 64L << 20)) {
+    // Decoded pictures: a sixth of the app's memory (it was a fixed 24 MB, about 17 posters, so scrolling back decoded them all again);
+    // on a box with little memory a twelfth, 8 MB at most
+    static final LruCache<String, Bitmap> images = new LruCache<String, Bitmap>(App.lowRam() ? (int) Math.min(Runtime.getRuntime().maxMemory() / 12, 8L << 20) : (int) Math.min(Runtime.getRuntime().maxMemory() / 6, 64L << 20)) {
         @Override protected int sizeOf(String k, Bitmap b) { return b.getAllocationByteCount(); }
     };
     // Pictures load on their own threads (the shared pool is busy with catalogs and WARP), one download per picture however many cards ask
@@ -73,6 +74,8 @@ public class Home extends Activity {
         return dp(this, v);
     }
 
+    @Override protected void attachBaseContext(android.content.Context base) { super.attachBaseContext(App.language(base)); }
+
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
         if (GifView.on()) GifView.prefetch();   // the loading cats (Settings, Loading screen), fetched once
@@ -85,6 +88,7 @@ public class Home extends Activity {
         seen.addOnScrollChangedListener(this::checkLazy);
         seen.addOnGlobalLayoutListener(this::checkLazy);
         if (state == null && getClass() == Home.class) App.io.execute(Home::trimImages);
+        if (Catalog.brandLists == null) Catalog.lane.execute(() -> Catalog.brands("studios"));   // read ahead: the studios and film series are there when their tab opens
         getWindow().setStatusBarColor(BG);
         getWindow().setNavigationBarColor(BG);
         ScrollView sv = page = new ScrollView(this);
@@ -132,13 +136,16 @@ public class Home extends Activity {
             });
         }
         if (tabs() && state == null) tab = 0;
+        if (getIntent().getBooleanExtra("mature", false)) tab = MATURE;   // the adult home buttons land here (a recreated Home would otherwise start on Home)
+        if (state == null && getClass() == Home.class) openLink(getIntent().getData());
         setContentView(withNav(sv));
         Warp.listeners.add(warpChanged);
 
         // Once per install: an update from a version with built-in sources gets them added (Sources.migrate), then a notice
         if (!App.prefs.contains("sourcesVersion")) Warp.whenSettled(() -> App.io.execute(() -> { if (Sources.migrate()) runOnUiThread(this::build); }));
         // The sources (sites, channels, title links) refresh whenever the app starts and they are older than 12 hours
-        if (Sources.stale() || Iptv.stale()) Warp.whenSettled(() -> App.io.execute(() -> {
+        // (at most once an hour: a list that cannot be fetched stays old, and every screen built on this one would fetch them all again)
+        if ((Sources.stale() || Iptv.stale()) && sourcesDue()) Warp.whenSettled(() -> App.io.execute(() -> {
             boolean sources = Sources.stale() && Sources.refresh(null);
             boolean iptv = Iptv.stale() && Iptv.refresh();
             if (sources || iptv) runOnUiThread(this::build);
@@ -150,9 +157,20 @@ public class Home extends Activity {
         if (Update.due()) App.io.execute(() -> { if (Update.check()) runOnUiThread(this::build); });   // GitHub's API is open: no waiting for WARP
     }
 
+    static long sourcesTried = -3_600_000L;   // when the stale lists were last fetched (uptime), so the next screen does not fetch them again
+
+    static boolean sourcesDue() {
+        long t = android.os.SystemClock.uptimeMillis();
+        if (t - sourcesTried < 3_600_000L) return false;
+        sourcesTried = t;
+        return true;
+    }
+
     @Override protected void onResume() {
         super.onResume();
+        if (Scripts.due()) Warp.whenSettled(() -> App.io.execute(Scripts::refresh));   // the page scripts: at start, then every 6 hours
         boolean back = App.tv && (focusKey != null || focusPath != null) && savedTab == tab;   // coming back from a video or a page
+        if (navMature != Iptv.adultShown()) refreshNav();   // the 18+ tab was locked when the app left the screen
         skipFocus = back;
         if (back) {   // the page holds the focus (unseen) while it is redrawn, so it never flashes on the rail's first button
             col.setFocusable(true);
@@ -173,9 +191,17 @@ public class Home extends Activity {
     View lastCard;   // TV: the card in the page the remote was on last (it is on the rail when a tab is pressed)
     final java.util.Map<Integer, Object[]> places = new java.util.HashMap<>();   // tab > {focusKey, focusPath, scroll}: where each tab was left
 
+    /** A box with little memory: a screen that is no longer in front lets go of its cards and pictures (onResume draws it again). */
+    @Override protected void onStop() {
+        super.onStop();
+        if (App.lowRam() && col != null) col.removeAllViews();
+    }
+
     @Override protected void onPause() {
         super.onPause();
         col.removeCallbacks(heroTick);   // the picture stops changing while another screen is up (onResume draws Home again)
+        cancelHold();
+        aboutTaps = 0;   // leaving Settings restarts the About tap count
         View f = getCurrentFocus();
         focusKey = null;
         focusPath = null;
@@ -206,6 +232,49 @@ public class Home extends Activity {
     @Override public boolean dispatchTouchEvent(android.view.MotionEvent e) {
         if (e.getAction() == android.view.MotionEvent.ACTION_DOWN) touches++;   // the user moves the page: nothing late may move it back
         return super.dispatchTouchEvent(e);
+    }
+
+    long rightClickAt;   // when a right click last opened something's options: its release is not a click
+
+    // A mouse's right button opens what holding opens. Android hands a right click to the view under the pointer as a
+    // context click (onHold sets one up on the cards); a runtime that does not route the button press down to that view
+    // (AnantPlay for Windows: it reaches the activity and stops there) gets it here instead: the deepest view under the
+    // pointer that has a long press, or the item under it in a list or grid.
+    @Override public boolean dispatchGenericMotionEvent(android.view.MotionEvent e) {
+        if (super.dispatchGenericMotionEvent(e)) return true;
+        if (e.getActionMasked() != android.view.MotionEvent.ACTION_BUTTON_PRESS
+            || e.getActionButton() != android.view.MotionEvent.BUTTON_SECONDARY) return false;
+        View target = null;
+        android.widget.AdapterView<?> list = null;
+        View row = null;
+        int depth = 0, targetDepth = -1, listDepth = -1;
+        for (View v = getWindow().getDecorView(); v != null; depth++) {
+            if (v.isEnabled() && (v.isLongClickable() || v.isContextClickable())) { target = v; targetDepth = depth; }
+            if (v instanceof android.widget.AdapterView) { list = (android.widget.AdapterView<?>) v; listDepth = depth; row = null; }
+            else if (list != null && v.getParent() == list) row = v;
+            View next = null;
+            if (v instanceof android.view.ViewGroup) {
+                android.view.ViewGroup g = (android.view.ViewGroup) v;
+                for (int i = g.getChildCount() - 1; i >= 0 && next == null; i--) if (under(g.getChildAt(i), e.getX(), e.getY())) next = g.getChildAt(i);
+            }
+            v = next;
+        }
+        if (list != null && row != null && targetDepth <= listDepth && list.getOnItemLongClickListener() != null) {
+            int pos = list.getPositionForView(row);
+            if (pos < 0) return false;
+            rightClickAt = android.os.SystemClock.uptimeMillis();
+            return list.getOnItemLongClickListener().onItemLongClick(list, row, pos, list.getItemIdAtPosition(pos));
+        }
+        if (target == null) return false;
+        rightClickAt = android.os.SystemClock.uptimeMillis();
+        return target.performLongClick();
+    }
+
+    static boolean under(View v, float x, float y) {
+        if (v.getVisibility() != View.VISIBLE) return false;
+        int[] at = new int[2];
+        v.getLocationInWindow(at);
+        return x >= at[0] && y >= at[1] && x < at[0] + v.getWidth() && y < at[1] + v.getHeight();
     }
 
     /** The card the remote is on (its key and its place in the page), with the scroll and the tab, for restoreFocus. */
@@ -313,6 +382,15 @@ public class Home extends Activity {
         // so Down at the end of a page jumped into the rail.) Left and Right cross between the two.
         int k = e.getKeyCode();
         View f = getCurrentFocus();
+        // 18+ for this app open: holding Menu 10 seconds on a tab screen shows the tab, holding again locks it
+        // (OK cannot be it: holding OK toggles cursor/focus mode). A short Menu tap here does nothing now
+        // (holding OK still opens a card's options); letting go early starts the count over, and the release
+        // after a completed hold opens nothing (swallowMenuUp)
+        if (k == android.view.KeyEvent.KEYCODE_MENU && swallowMenuUp) { swallowMenuUp = false; return true; }
+        if (tabs() && k == android.view.KeyEvent.KEYCODE_MENU) {
+            if (e.getAction() == android.view.KeyEvent.ACTION_DOWN) { if (e.getRepeatCount() == 0) startHold(true); return true; }
+            if (e.getAction() == android.view.KeyEvent.ACTION_UP) { cancelHold(); return true; }
+        }
         if (App.tv && f != null && (k == android.view.KeyEvent.KEYCODE_DPAD_UP || k == android.view.KeyEvent.KEYCODE_DPAD_DOWN) && !(f instanceof EditText)) {
             android.view.ViewGroup zone = inside(f, page) ? page : railView != null && inside(f, railView) ? (android.view.ViewGroup) railView : null;
             if (zone != null) {
@@ -346,7 +424,7 @@ public class Home extends Activity {
         if (refreshing) return;
         Catalog.expire();
         final int t = tab;
-        if (t != 3 && t != 5) {   // poster rows show their placeholders while they load: that is the sign
+        if (t != 3 && t != 5 && t != 6) {   // poster rows show their placeholders while they load: that is the sign
             build();
             if (t == 0) App.io.execute(() -> Sources.refresh(Sources.SITES));
             return;
@@ -358,7 +436,9 @@ public class Home extends Activity {
         lp.setMargins(0, dp(8), 0, dp(8));
         col.addView(spin, 0, lp);
         App.io.execute(() -> {
-            if (t == 5) Iptv.refresh(); else Sources.refresh(Sources.SITES);
+            if (t == 5) Iptv.refresh();
+            else if (t == 6) { Iptv.refresh(); Sources.refresh(Sources.SITES); }
+            else Sources.refresh(Sources.SITES);
             runOnUiThread(() -> { refreshing = false; if (tab == t) build(); });
         });
     }
@@ -397,15 +477,18 @@ public class Home extends Activity {
         stepCards = 0;
         focusFirst = false;
         col.removeCallbacks(heroTick);
+        cancelHold();
+        swallowMenuUp = false;
         heroBox = null;
         heroImg = heroPending = null;
-        heroAt = 0;
+        heroAt = heroWant = 0;
         heroFilms.clear();
         heroShows.clear();
         heroItems.clear();
         built++;
         cardW = App.tv ? 220 : 156;   // a site grid on another tab resizes the shared card width
         cardH = App.tv ? 92 : 62;
+        if (tab == MATURE && !Iptv.adultShown()) tab = 0;   // locked: an adult site's home button or a lock lands on Home, never on 18+
         styleTabs();
         switch (tab) {
             case 0: buildHome(); sourcesNotice(); break;
@@ -413,7 +496,9 @@ public class Home extends Activity {
             case 2: catalogTab("series", Cats.TV, ""); break;
             case 3: sportsTab(); break;
             case 4: catalogTab("series", Cats.ANIME, Catalog.POPULAR_ANIME); break;
-            case 5: iptvTab(); break;
+            case KIDS_TAB: kidsTab(); break;
+            case IPTV: iptvTab(); break;
+            case MATURE: matureTab(); break;
             default: settingsTab();
         }
         View first = firstCard;
@@ -425,10 +510,17 @@ public class Home extends Activity {
     }
 
     void buildHome() {
-        heroBox = new FrameLayout(this);   // filled by the first poster row that has titles
-        heroBox.setVisibility(View.GONE);
-        col.addView(heroBox);
+        if (!App.lowRam()) {   // a box with little memory: no big rotating picture
+            heroBox = new FrameLayout(this);   // filled by the first poster row that has titles
+            heroBox.setVisibility(View.GONE);
+            col.addView(heroBox);
+        }
         if (!Update.available().isEmpty()) col.addView(updateLine(Update.available()));
+
+        // sports on right now come first, the biggest 15 (all of them are on the Sports tab)
+        long now = System.currentTimeMillis() / 1000;
+        List<Events.Event> live = eventsNow(now, null);
+        eventRow(App.t(R.string.home_live_now), Events.top(live, 15), now);
 
         col.addView(heading(App.t(R.string.home_channels)));
         LinearLayout channelRow = row();
@@ -437,11 +529,18 @@ public class Home extends Activity {
         if (firstCard == null) firstCard = addSite;
         for (String url : ChannelSites.recent()) channelRow.addView(channelCard(url));
 
-        List<History.Entry> history = History.list();
+        List<History.Entry> history = watching(live);
         if (!history.isEmpty()) {
             col.addView(heading(App.t(R.string.home_continue_watching)));
             LinearLayout row = row();
-            for (History.Entry e : history) row.addView(historyCard(e));
+            for (History.Entry e : history.subList(0, Math.min(10, history.size()))) row.addView(historyCard(e));
+            if (history.size() > 10) {   // More: all of them as a grid
+                View more = moreCard(v -> startActivity(new Intent(this, PlatformActivity.class).putExtra("platform", "watching")));
+                more.setLayoutParams(cardParams(App.tv ? 168 : 190, App.tv ? 94 : 108));
+                row.addView(more);
+            }
+            // older cards (no catalog title kept): looked up quietly, a few a run, so a press opens their page at once
+            for (History.Entry e : history) if (e.id.isEmpty() && looked.size() < 4 && looked.add(e.title)) catalogTitle(e, false);
         }
 
         List<Sites.Site> favs = Sites.favorites();
@@ -452,8 +551,8 @@ public class Home extends Activity {
             favHead.addView(iconButton(R.drawable.ic_delete, App.t(R.string.home_clear_all_favorites), v -> confirmClearFavorites(favs.size())));
             col.addView(favHead);
             LinearLayout favRow = row();
+            favRow.addView(addCard());   // the + first: a new favourite lands at the front, next to it
             for (Sites.Site s : favs) favRow.addView(siteCard(s, false));
-            favRow.addView(addCard());
         }
 
         List<Catalog.Title> mine = Catalog.mine();
@@ -462,34 +561,27 @@ public class Home extends Activity {
             posterRow(row(), App.t(R.string.home_my_list), mine);
         }
         String movies = App.t(R.string.home_tab_movies), shows = App.t(R.string.home_tab_tv), anime = App.t(R.string.home_tab_anime);
-        // The viewer's own country first (its languages' most popular titles), then the world's
-        String region = App.region();
+        // Films and series, one row each: the New row the Movies and TV tabs open on (the viewer's own language's, else every
+        // language's). More opens that tab
+        String lang = firstLang(), fresh = App.t(R.string.home_new) + (lang.isEmpty() ? "" : " \u00B7 " + lang);
+        String newRow = lang.isEmpty() ? "genre=" + Catalog.NEW : "rank=new:" + lang;
         loadHero();
-        if (Catalog.languages(region).length > 0) {
-            String country = new java.util.Locale("", region).getDisplayCountry();
-            titleRow(movies, country, "movie", "local=" + region, 1);
-            titleRow(shows, country, "series", "local=" + region, 2);
-        }
+        titleRow(movies, fresh, "movie", newRow, 1);
+        titleRow(shows, fresh, "series", newRow, 2);
         // The rows below the first screen are added a frame later, so Home shows up at once
         final int id = built;
         col.post(() -> { if (id == built && tab == 0) lowerHome(movies, shows, anime); });
     }
 
     void lowerHome(String movies, String shows, String anime) {
-        // Each kind: what just came out, then what everyone watches (anime: Kitsu's trending)
-        String fresh = App.t(R.string.home_new), popular = App.t(R.string.home_popular);
-        platformRow("movie");
-        brandRow(App.t(R.string.home_studios), "studios", null);
-        titleRow(movies, fresh, "movie", "genre=" + Catalog.NEW, 1);
-        titleRow(movies, popular, "movie", "", 1);
-        titleRow(shows, fresh, "series", "genre=" + Catalog.NEW, 2);
-        titleRow(shows, popular, "series", "", 2);
-        String kids = App.t(R.string.home_kids);   // the brands children know, then family titles (More opens the tab on its Family chip)
-        brandRow(kids, null, KIDS);
-        titleRow(kids, movies, "movie", "genre=Family", 1);
-        titleRow(kids, shows, "series", "genre=Family", 2);
-        titleRow(anime, fresh, "series", Catalog.NEW_ANIME, 4);
-        titleRow(anime, popular, "series", Catalog.TRENDING_ANIME, 4);
+        // New anime (airing now; More: the Anime tab), and new for kids (the newest family films; More: the Movies tab on its Family chip)
+        String fresh = App.t(R.string.home_new);
+        titleRow(fresh, anime, "series", Catalog.NEW_ANIME, 4);
+        titleRow(fresh, App.t(R.string.home_kids), "movie", Catalog.KIDS_NEW, 1);
+        // The viewer's own AIOMetadata setup: the catalogs it shows on home, in its order
+        for (String[] c : Aio.rows())
+            titleRow(c[2], c[0].equals("movie") ? movies : c[0].equals("series") ? shows : c[0].startsWith("anime") ? anime : "", c[0].equals("movie") ? "movie" : "series", Aio.ROW + c[0] + "/" + c[1], -1);
+        studioChips();
 
         sourcesNote(Sources.SITES);
         List<Sites.Site> more = Sites.load().get(Cats.MORE);
@@ -512,14 +604,14 @@ public class Home extends Activity {
 
     static final long HERO_MS = 20000;
     final List<Catalog.Title> heroFilms = new ArrayList<>(), heroShows = new ArrayList<>(), heroItems = new ArrayList<>();
-    int heroAt, heroPicW;
+    int heroAt, heroWant, heroPicW;   // heroWant: the one asked for last, still loading or never come (the next one is counted from it)
     ImageView heroImg, heroPending;
     LinearLayout heroInfo, heroDots;
     TextView heroName, heroLine, heroAbout;
     ImageView heroPlay;
     final Runnable heroTick = new Runnable() {
         @Override public void run() {
-            if (heroItems.size() > 1 && heroBox != null && heroBox.getVisibility() == View.VISIBLE) showHero((heroAt + 1) % heroItems.size());
+            if (heroItems.size() > 1 && heroBox != null && heroBox.getVisibility() == View.VISIBLE) showHero((heroWant + 1) % heroItems.size());
             col.postDelayed(this, HERO_MS);
         }
     };
@@ -622,6 +714,37 @@ public class Home extends Activity {
         heroInfo.addView(heroPlay, pl);
         box.addView(heroInfo, new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM));
         box.setOnClickListener(v -> openTitle(heroItems.get(heroAt)));
+        // A sideways swipe moves to the next or the previous title; before, it was taken as a tap and opened the shown one (#55)
+        box.setOnTouchListener(new View.OnTouchListener() {
+            float x0, y0;
+            boolean swipe;
+            @Override public boolean onTouch(View v, android.view.MotionEvent e) {
+                switch (e.getActionMasked()) {
+                    case android.view.MotionEvent.ACTION_DOWN: x0 = e.getX(); y0 = e.getY(); swipe = false; return false;
+                    case android.view.MotionEvent.ACTION_MOVE:
+                        float dx = Math.abs(e.getX() - x0);
+                        if (!swipe && dx > dp(16) && dx > Math.abs(e.getY() - y0)) {
+                            swipe = true;
+                            v.getParent().requestDisallowInterceptTouchEvent(true);   // the page does not scroll with it
+                            android.view.MotionEvent cancel = android.view.MotionEvent.obtain(e);
+                            cancel.setAction(android.view.MotionEvent.ACTION_CANCEL);
+                            v.onTouchEvent(cancel);   // no tap at the end, nothing left pressed
+                            cancel.recycle();
+                        }
+                        return swipe;
+                    case android.view.MotionEvent.ACTION_UP:
+                        if (!swipe) return false;
+                        int n = heroItems.size();
+                        if (n > 1) {
+                            showHero((heroWant + (e.getX() < x0 ? 1 : n - 1)) % n);
+                            col.removeCallbacks(heroTick);
+                            col.postDelayed(heroTick, HERO_MS);
+                        }
+                        return true;
+                    default: return swipe;
+                }
+            }
+        });
         heroDots = new LinearLayout(this);   // which of the five this is
         heroDots.setGravity(Gravity.CENTER_VERTICAL);
         FrameLayout.LayoutParams dl = new FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM | Gravity.END);
@@ -647,6 +770,7 @@ public class Home extends Activity {
         Catalog.Title t = heroItems.get(i);
         String art = Catalog.backdrop(t);
         if (art.isEmpty()) return;
+        heroWant = i;
         FrameLayout box = heroBox;
         ImageView old = heroImg, next = new ImageView(this);
         next.setScaleType(ImageView.ScaleType.CENTER_CROP);
@@ -785,10 +909,11 @@ public class Home extends Activity {
     // ---- tabs ----
 
     static final int[] TABS = {R.string.home_tab_home, R.string.home_tab_movies, R.string.home_tab_tv, R.string.home_tab_sports, R.string.home_tab_anime,
-        R.string.home_tab_iptv, R.string.home_tab_settings};
-    static final int SETTINGS = 6;
+        R.string.home_kids, R.string.home_tab_iptv, R.string.home_tab_mature, R.string.home_tab_settings};
+    static final int KIDS_TAB = 5, IPTV = 6, SETTINGS = 8;
+    static final int MATURE = 7;   // the 18+ tab: not drawn while locked (About taps or a Menu hold shows it)
     final List<TextView> tabViews = new ArrayList<>();
-    static final int[] TAB_ICONS = {R.drawable.ic_home, R.drawable.ic_movie, R.drawable.ic_tv, R.drawable.ic_trophy, R.drawable.ic_sparkle, R.drawable.ic_live, R.drawable.ic_settings};
+    static final int[] TAB_ICONS = {R.drawable.ic_home, R.drawable.ic_movie, R.drawable.ic_tv, R.drawable.ic_trophy, R.drawable.ic_sparkle, R.drawable.ic_kids, R.drawable.ic_live, 0, R.drawable.ic_settings};   // MATURE has no icon: the emoji in its label shows instead
     static int tab;
     static final Map<Integer, String> genres = new HashMap<>();
     static String focusGenre;
@@ -809,18 +934,21 @@ public class Home extends Activity {
         if (App.tv) bar.setOrientation(LinearLayout.VERTICAL);
         else bar.setBackgroundColor(NAV);
         for (int i = 0; i < SETTINGS; i++) {   // Settings is the gear (top bar on a phone, foot of the rail on a TV)
+            if (i == MATURE && !(navMature = Iptv.adultShown())) continue;   // hidden until About taps or a Menu hold shows it
             final int n = i;
-            TextView t = text(App.t(TABS[i]), 11, MUTED, true);
-            t.setContentDescription(t.getText());
+            boolean mature = i == MATURE;
+            TextView t = text(mature ? "\uD83D\uDD1E" : App.t(TABS[i]), mature ? 20 : 11, MUTED, true);   // 🔞 only for the 18+ tab, no icon drawable, no text label: about one icon tall
+            t.setContentDescription(mature ? App.t(TABS[i]) : t.getText());
             tabViews.add(t);
             t.setGravity(Gravity.CENTER);
             t.setSingleLine(true);
-            t.setPadding(0, dp(App.tv ? 6 : 8), 0, dp(App.tv ? 5 : 7));
-            LinearLayout.LayoutParams lp = App.tv ? new LinearLayout.LayoutParams(-1, -2) : new LinearLayout.LayoutParams(0, -2, 1);
-            if (App.tv) lp.setMargins(0, dp(1), 0, dp(1));
+            t.setPadding(0, dp(App.tv ? 4 : 6), 0, dp(App.tv ? 3 : 5));
+            // TV: weighted slots spread the tabs evenly over the rail's height (content centred in each);
+            // phone: weighted across, as before
+            LinearLayout.LayoutParams lp = App.tv ? new LinearLayout.LayoutParams(-1, 0, 1) : new LinearLayout.LayoutParams(0, -2, 1);
             t.setLayoutParams(lp);
             // One line: a long name ("Configuración") gets a smaller font instead of wrapping
-            t.addOnLayoutChangeListener((v, l, top, r, b, ol, ot, or, ob) -> {
+            if (i != MATURE) t.addOnLayoutChangeListener((v, l, top, r, b, ol, ot, or, ob) -> {
                 float room = r - l - dp(App.tv ? 6 : 14);   // clear of the neighbours and of a rounded screen corner
                 if (room > 0 && t.getPaint().measureText(t.getText().toString()) > room && t.getTextSize() > dp(8))
                     t.post(() -> t.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, t.getTextSize() * room / t.getPaint().measureText(t.getText().toString())));
@@ -851,22 +979,22 @@ public class Home extends Activity {
         LinearLayout r = new LinearLayout(this);
         r.setOrientation(LinearLayout.VERTICAL);
         r.setGravity(Gravity.CENTER_HORIZONTAL);
-        r.setPadding(dp(7), dp(14), dp(7), dp(10));
+        r.setPadding(dp(7), dp(8), dp(7), dp(6));
         ImageView logo = new ImageView(this);
         logo.setImageResource(R.drawable.ic_logo);
-        LinearLayout.LayoutParams ll = new LinearLayout.LayoutParams(dp(30), dp(30));
+        LinearLayout.LayoutParams ll = new LinearLayout.LayoutParams(dp(26), dp(26));
         r.addView(logo, ll);
+        holdable(logo);
         TextView name = brand(10);
         name.setGravity(Gravity.CENTER);
-        name.setPadding(0, dp(2), 0, dp(8));
+        name.setPadding(0, dp(1), 0, dp(3));
         r.addView(name);
         ImageView search = iconButton(R.drawable.ic_search, App.t(R.string.home_search), v -> startActivity(new Intent(this, SearchActivity.class)));
         search.setColorFilter(TEXT);
         search.setBackground(rounded(CARD, dp(22)));
-        ((LinearLayout.LayoutParams) search.getLayoutParams()).setMargins(0, 0, 0, dp(6));
+        ((LinearLayout.LayoutParams) search.getLayoutParams()).setMargins(0, 0, 0, dp(2));
         r.addView(search);
-        r.addView(tabBar, new LinearLayout.LayoutParams(-1, -2));
-        r.addView(new View(this), new LinearLayout.LayoutParams(1, 0, 1));
+        r.addView(tabBar, new LinearLayout.LayoutParams(-1, 0, 1));   // the tabs spread evenly over the rail's height, in weighted slots
         warpChip = chip(v -> toggleWarp());
         warpChip.setLayoutParams(new LinearLayout.LayoutParams(-2, -2));
         r.addView(warpChip);
@@ -874,13 +1002,11 @@ public class Home extends Activity {
         gear = iconButton(R.drawable.ic_settings, App.t(R.string.home_tab_settings), v -> selectTab(SETTINGS));
         ((LinearLayout.LayoutParams) gear.getLayoutParams()).setMargins(0, dp(6), 0, 0);
         r.addView(gear);
-        ScrollView fit = new ScrollView(this);   // a short screen or big fonts: the rail scrolls instead of losing its foot
-        fit.setFillViewport(true);
-        fit.setVerticalScrollBarEnabled(false);
-        fit.setBackgroundColor(NAV);
-        fit.addView(r);
-        railView = fit;
-        return fit;
+        // No ScrollView around the rail: weights inside one do not spread (the first tab takes all the spare
+        // height, leaving a gap under Search and a crowd at the foot). The rail is screen height, tabs share it
+        r.setBackgroundColor(NAV);
+        railView = r;
+        return r;
     }
 
     /** On at once; off only after a yes (one stray press on the shield would show sites the real address). */
@@ -913,13 +1039,16 @@ public class Home extends Activity {
         }
         for (int i = 0; i < tabViews.size(); i++) {
             TextView t = tabViews.get(i);
-            boolean on = i == tab;
+            boolean on = i == tab;   // the hidden 18+ tab is the last before Settings: index i is tab i either way
             t.setTextColor(on ? TEXT : MUTED);
-            android.graphics.drawable.Drawable d = getDrawable(TAB_ICONS[i]).mutate();
-            d.setBounds(0, 0, dp(22), dp(22));
-            d.setTint(on ? TEXT : MUTED);
-            t.setCompoundDrawablesRelative(null, d, null, null);
-            t.setCompoundDrawablePadding(dp(3));
+            if (TAB_ICONS[i] == 0) t.setAlpha(on || App.tv ? 1f : 0.6f);   // 18+: the emoji keeps its colours, so a phone dims it when not open (a TV marks the open tab with a background)
+            else {
+                android.graphics.drawable.Drawable d = getDrawable(TAB_ICONS[i]).mutate();
+                d.setBounds(0, 0, dp(20), dp(20));
+                d.setTint(on ? TEXT : MUTED);
+                t.setCompoundDrawablesRelative(null, d, null, null);
+                t.setCompoundDrawablePadding(dp(2));
+            }
             if (App.tv) {
                 GradientDrawable idle = rounded(on ? CARD_HI : 0, dp(12)), focused = rounded(CARD_HI, dp(12));
                 focused.setStroke(dp(2), Color.WHITE);
@@ -985,7 +1114,17 @@ public class Home extends Activity {
     int posterW() { return App.tv ? 150 : 124; }
 
     /** Posters across the screen in a grid of titles. */
-    int posterCols() { return App.tv ? 6 : 3; }
+    int posterCols() { return across(6, 3, 150); }
+
+    /**
+     * Cards across the screen in a grid: a TV keeps its count, and anything else gets as many as fit at about `dp` each,
+     * never fewer than a phone's. A phone on its side, a tablet or a desktop window (1470 dp wide) had the phone's 3 posters
+     * across, each a third of the screen: a picture was loaded at 954 x 1430 px and a grid of them ran out of memory.
+     */
+    int across(int tv, int phone, int dp) {
+        android.util.DisplayMetrics m = getResources().getDisplayMetrics();
+        return App.tv ? tv : Math.max(phone, (int) (m.widthPixels / m.density) / dp);
+    }
 
     View note(String s) {
         TextView t = text(s, sp(15, 13), MUTED, false);
@@ -1019,9 +1158,11 @@ public class Home extends Activity {
         LinearLayout.LayoutParams ll = new LinearLayout.LayoutParams(dp(28), dp(28));
         ll.rightMargin = dp(6);
         bar.addView(logo, ll);
+        holdable(logo);
         TextView name = brand(17);
         name.setPadding(0, 0, dp(10), 0);
         bar.addView(name);
+        holdable(name);   // the word is the logo too
         // One search for everything, from every tab: movies, series, IPTV channels and sites
         TextView search = chip(v -> startActivity(new Intent(this, SearchActivity.class)));
         search.setText(App.t(R.string.home_search));
@@ -1048,27 +1189,73 @@ public class Home extends Activity {
 
     /** A poster row that draws at once from disk if it can, else fills in when the catalog answers. */
     void titleRow(String head, String sub, String type, String extra, int moreTab) {
+        titleRow(head, sub, type, extra, moreTab, "");
+    }
+
+    /** `only`: a genre: the list's titles of it alone, and the row goes when it has none. */
+    void titleRow(String head, String sub, String type, String extra, int moreTab, String only) {
         View h = heading(head, sub);
         col.addView(h);
         LinearLayout row = row();
         final int id = built;
-        boolean local = extra.startsWith("local=") || extra.startsWith("rank=");   // a bonus row: gone when its source is down, no error line
-        List<Catalog.Title> hit = Catalog.cached(type, extra);
-        if (hit != null && !(local && hit.isEmpty())) { fillPosters(row, hit, extra, moreTab); return; }
+        boolean local = !only.isEmpty() || extra.startsWith("local=") || extra.startsWith("rank=") || extra.startsWith(Aio.ROW) || extra.equals(Catalog.CLASSIC_ANIME) || extra.equals(Catalog.KIDS_NEW);   // a bonus row: gone when its source is down, no error line
+        List<Catalog.Title> hit = ofGenre(Catalog.cached(type, extra), only);
+        if (hit != null && !(local && hit.isEmpty())) { fillPosters(row, head, hit, extra, moreTab); return; }
         skeleton(row, posterW());
-        App.io.execute(() -> {
-            List<Catalog.Title> list = Catalog.list(type, extra);
+        whenNear((View) row.getParent(), () -> App.io.execute(() -> {
+            List<Catalog.Title> list = ofGenre(Catalog.list(type, extra), only);
             runOnUiThread(() -> {
                 if (id != built) return;
                 row.removeAllViews();
-                if (list != null && !list.isEmpty()) fillPosters(row, list, extra, moreTab);
+                if (list != null && !list.isEmpty()) fillPosters(row, head, list, extra, moreTab);
                 else if (local) {
                     col.removeView(h);
                     col.removeView((View) row.getParent());
                 }
-                else row.addView(note(App.t(R.string.home_catalog_offline)));
+                else { row.addView(note(App.t(R.string.home_catalog_offline))); App.checkConnection(); }
             });
-        });
+        }));
+    }
+
+    /**
+     * Studios and platforms as one line of small chips: the viewer's country's services at once, then the studios and the brands
+     * children know when the brand file is here. Each opens its page.
+     */
+    void studioChips() {
+        View h = heading(App.t(R.string.home_studios_platforms));
+        col.addView(h);
+        LinearLayout row = row();
+        for (String[] s : Catalog.services(App.region()))
+            row.addView(brandChip(s[1], s[2], v -> startActivity(new Intent(this, PlatformActivity.class).putExtra("platform", s[0]).putExtra("kind", "movie"))));
+        final int id = built;
+        whenNear((View) row.getParent(), () -> Catalog.lane.execute(() -> {
+            List<String[]> chips = new ArrayList<>();   // {list, brand, name, color}
+            for (Catalog.Brand b : Catalog.brands("studios")) chips.add(new String[]{"studios", b.id, b.name, b.color});
+            for (String[] o : java.util.Arrays.asList(KIDS).subList(0, 6)) for (Catalog.Brand b : Catalog.brands(o[0])) if (b.id.equals(o[1]) && !o[0].equals("studios")) chips.add(new String[]{o[0], b.id, b.name, b.color});
+            runOnUiThread(() -> {
+                if (id != built) return;
+                for (String[] c : chips)
+                    row.addView(brandChip(c[2], c[3], v -> startActivity(new Intent(this, PlatformActivity.class).putExtra("platform", c[0]).putExtra("brand", c[1]))));
+            });
+        }));
+    }
+
+    /** A small chip with a service's or brand's name in its own color (no logos: they are trademarks). */
+    View brandChip(String name, String color, View.OnClickListener click) {
+        int c = TEXT;
+        try { c = Color.parseColor(color); } catch (RuntimeException ignored) { }
+        TextView t = text(name, sp(15, 14), c, true);
+        t.setGravity(Gravity.CENTER);
+        t.setMaxLines(1);
+        LinearLayout.LayoutParams lp = cardParams(App.tv ? 120 : 96, App.tv ? 44 : 38);
+        lp.width = -2;
+        t.setPadding(dp(18), 0, dp(18), 0);
+        t.setLayoutParams(lp);
+        t.setBackground(rounded(CARD, dp(App.tv ? 22 : 19)));
+        t.setTag("platform:" + name);
+        focusable(t, dp(App.tv ? 22 : 19));
+        t.setOnClickListener(click);
+        return t;
     }
 
     /** The streaming services of the viewer's country as tiles: each opens what is popular on it (movies or series first, by `kind`) and its brands. */
@@ -1077,32 +1264,95 @@ public class Home extends Activity {
         LinearLayout row = row();
         for (String[] s : Catalog.services(App.region()))
             row.addView(platformTile(s[1], s[2], v -> startActivity(new Intent(this, PlatformActivity.class).putExtra("platform", s[0]).putExtra("kind", kind))));
+        if (firstCard == null) firstCard = row.getChildAt(0);   // the remote opens here: on New, further down, the studios and film series were scrolled away
     }
 
     /** The Kids tiles: {list, brand} in the brand file. */
-    static final String[][] KIDS = {{"dnp", "disney"}, {"dnp", "pixar"}, {"studios", "dreamworks"}, {"studios", "illumination"}, {"kids", "nickelodeon"}, {"kids", "cartoonnetwork"}};
+    static final String[][] KIDS = {{"dnp", "disney"}, {"dnp", "pixar"}, {"studios", "dreamworks"}, {"studios", "illumination"}, {"kids", "nickelodeon"}, {"kids", "cartoonnetwork"},
+        {"kids", "sonyanimation"}, {"kids", "bluesky"}, {"kids", "aardman"}, {"studios", "ghibli"}};
 
     /**
      * A heading and a row of brand tiles: every brand of one of the brand file's lists, or the picked ones. The file arrives a moment
      * later (kept for 6 hours), so the row keeps its room; without any brand the heading and the row go.
      */
-    void brandRow(String name, String list, String[][] only) {
-        View h = heading(name);
+    void brandRow(String name, String sub, String list, String[][] only) {
+        View h = heading(name, sub);
         col.addView(h);
         LinearLayout row = row();
-        row.setMinimumHeight(dp(App.tv ? 64 : 54));
+        List<String[]> now = brandTiles(list, only, false);
+        if (now != null) { fillBrands(h, row, list, only == null, now); return; }
+        // The first start: the row keeps its place with quiet tiles, the first of them holds the remote until the real ones are here
+        boolean wide = list.endsWith("series") && !App.lowRam();
+        for (int i = 0; i < 8; i++) {
+            View v = new View(this);
+            v.setLayoutParams(wide ? cardParams(SERIES_W, SERIES_H) : cardParams(App.tv ? 160 : 124, App.tv ? 64 : 54));
+            v.setBackground(rounded(CARD, dp(12)));
+            if (i == 0 && App.tv) focusable(v, dp(12));
+            row.addView(v);
+        }
         final int id = built;
-        App.io.execute(() -> {
-            List<String[]> tiles = new ArrayList<>();   // {list, brand, name, color}
-            if (only == null) for (Catalog.Brand b : Catalog.brands(list)) tiles.add(new String[]{list, b.id, b.name, b.color});
-            else for (String[] o : only) for (Catalog.Brand b : Catalog.brands(o[0])) if (b.id.equals(o[1])) tiles.add(new String[]{o[0], b.id, b.name, b.color});
-            runOnUiThread(() -> {
-                if (id != built) return;
-                if (tiles.isEmpty()) { col.removeView(h); col.removeView((View) row.getParent()); return; }
-                for (String[] t : tiles)
-                    row.addView(platformTile(t[2], t[3], v -> startActivity(new Intent(this, PlatformActivity.class).putExtra("platform", t[0]).putExtra("brand", t[1]))));
-            });
+        Catalog.lane.execute(() -> {
+            List<String[]> tiles = brandTiles(list, only, true);
+            runOnUiThread(() -> { if (id == built && !isFinishing()) fillBrands(h, row, list, only == null, tiles); });
         });
+    }
+
+    /** {list, brand, name, color, picture} of a row's tiles; null when the file has to be read first and `wait` is off. */
+    static List<String[]> brandTiles(String list, String[][] only, boolean wait) {
+        List<String[]> tiles = new ArrayList<>();
+        for (String[] o : only == null ? new String[][]{{list, null}} : only) {
+            List<Catalog.Brand> brands = wait ? Catalog.brands(o[0]) : Catalog.brandsNow(o[0]);
+            if (brands == null) return null;
+            for (Catalog.Brand b : brands) if (o[1] == null || b.id.equals(o[1])) tiles.add(new String[]{o[0], b.id, b.name, b.color, b.image});
+        }
+        return tiles;
+    }
+
+    void fillBrands(View head, LinearLayout row, String list, boolean whole, List<String[]> tiles) {
+        if (tiles.isEmpty()) { col.removeView(head); col.removeView((View) row.getParent()); return; }
+        int quiet = row.getChildCount();
+        boolean held = row.hasFocus();
+        boolean more = whole && list.endsWith("series") && tiles.size() > rowMax();   // the film series: the first ones, then More opens all as a grid
+        for (String[] t : more ? tiles.subList(0, rowMax()) : tiles) row.addView(brandTile(t));
+        if (more) {
+            View all = moreCard(v -> startActivity(new Intent(this, PlatformActivity.class).putExtra("platform", list)));
+            all.setLayoutParams(cardParams(SERIES_W, App.lowRam() ? App.tv ? 64 : 54 : SERIES_H));
+            row.addView(all);
+        }
+        if (held) row.getChildAt(quiet).requestFocus();
+        row.removeViews(0, quiet);
+    }
+
+    /** A brand's tile ({list, brand, name, color, picture}): its picture when it has one, else its name in its color. */
+    View brandTile(String[] t) {
+        View.OnClickListener open = v -> startActivity(new Intent(this, PlatformActivity.class).putExtra("platform", t[0]).putExtra("brand", t[1]));
+        return t[4].isEmpty() || App.lowRam() ? platformTile(t[2], t[3], open) : seriesTile(t[2], t[4], SERIES_W, open);
+    }
+
+    static final int SERIES_W = App.tv ? 176 : 148, SERIES_H = SERIES_W * 9 / 16;
+
+    /** A film series: its wide picture, the name over the foot of it. */
+    View seriesTile(String name, String image, int w, View.OnClickListener click) {
+        FrameLayout t = new FrameLayout(this);
+        t.setLayoutParams(cardParams(w, w * 9 / 16));
+        ImageView img = new ImageView(this);
+        img.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        t.addView(img, new FrameLayout.LayoutParams(-1, -1));
+        TextView label = text(name, sp(14, 13), Color.WHITE, true);
+        label.setMaxLines(2);
+        label.setEllipsize(TextUtils.TruncateAt.END);
+        label.setGravity(Gravity.BOTTOM);
+        label.setPadding(dp(10), dp(26), dp(10), dp(8));
+        label.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, new int[]{0x00000000, 0xE0000000}));
+        t.addView(label, new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM));
+        loadImage(img, image, null, dp(w));
+        t.setBackground(rounded(CARD, dp(12)));
+        t.setClipToOutline(true);
+        t.setContentDescription(name);
+        t.setTag("platform:" + name);
+        focusable(t, dp(12));
+        t.setOnClickListener(click);
+        return t;
     }
 
     /** A service or brand: its name in its own color (no logos: they are trademarks). */
@@ -1137,20 +1387,23 @@ public class Home extends Activity {
     }
 
     /** `extra` "genre=X": More opens the tab on that genre chip. moreTab -1: no More (the row is on that tab already). */
-    void fillPosters(LinearLayout row, List<Catalog.Title> list, String extra, int moreTab) {
-        if (extra.startsWith("rank=")) {   // a language's New or Popular: 15 and a More that opens all of it as a grid
+    void fillPosters(LinearLayout row, String head, List<Catalog.Title> list, String extra, int moreTab) {
+        if (extra.startsWith(Aio.ROW)) { posterRow(row, head, list, "movie", extra); return; }   // 15 and a More that opens all of the setup's list as a grid
+        if (extra.startsWith("rank=") && moreTab < 0) {   // a language's New or Popular on its tab: 15 and a More that opens all of it as a grid
             String[] r = extra.substring(5).split(":", 2);
-            posterRow(row, App.t(r[0].equals("new") ? R.string.home_new : R.string.home_popular) + "  " + r[1], list);
+            posterRow(row, App.t(rankName(r[0])) + (r[1].equals("All") ? "" : "  " + r[1]), list);
             View top = row.getChildAt(0);
             if (App.tv && top != null && autoFocus != null && getCurrentFocus() == autoFocus && above(top, autoFocus)) { top.requestFocus(); autoFocus = top; }
             return;
         }
-        for (Catalog.Title t : list.subList(0, Math.min(14, list.size()))) row.addView(posterCard(t, posterW()));
+        for (Catalog.Title t : list.subList(0, Math.min(rowMax() - 1, list.size()))) row.addView(posterCard(t, posterW()));   // and the More card
         if (moreTab < 0) return;
         row.addView(moreCard(v -> {
-            if (extra.isEmpty() || extra.startsWith("genre=")) genres.put(moreTab, extra.replaceFirst("^genre=", ""));
-            else if (extra.startsWith("local=")) genres.put(moreTab, Catalog.LANG + Catalog.languages(extra.substring(6))[0]);
-            selectTab(moreTab);
+            if (extra.isEmpty() || extra.startsWith("genre=")) { langs.put(moreTab, ""); genres.put(moreTab, extra.replaceFirst("^genre=", "")); }
+            else if (extra.equals(Catalog.KIDS_NEW)) { langs.put(moreTab, ""); genres.put(moreTab, "Family"); }
+            else if (extra.startsWith("local=")) { langs.put(moreTab, Catalog.languages(extra.substring(6))[0]); genres.remove(moreTab); }
+            else if (extra.startsWith("rank=")) { langs.put(moreTab, extra.substring(extra.indexOf(':') + 1)); genres.remove(moreTab); }
+            if (moreTab == tab) build(); else selectTab(moreTab);   // the All page's New row: its own tab, drawn again with the New chip
         }));
     }
 
@@ -1165,10 +1418,18 @@ public class Home extends Activity {
         return more;
     }
 
-    /** A sideways row of titles shows 15; a longer list ends in a More card that opens all of it as a grid, in the same order. */
+    /** How many titles a sideways row shows: 15, or 8 on a box with little memory. */
+    static int rowMax() { return App.lowRam() ? 8 : 15; }
+
+    /** A sideways row of titles shows 15 (8 on a box with little memory); a longer list ends in a More card that opens all of it as a grid, in the same order. */
     void posterRow(LinearLayout row, String name, List<Catalog.Title> list) {
-        for (Catalog.Title t : list.subList(0, Math.min(15, list.size()))) row.addView(posterCard(t, posterW()));
-        if (list.size() > 15) row.addView(moreCard(v -> ListActivity.open(this, name, list)));
+        posterRow(row, name, list, null, null);
+    }
+
+    /** `type` + `pages` (a Catalog list as loadPage takes it): the list goes on, so More opens a grid that keeps loading it as it is scrolled. */
+    void posterRow(LinearLayout row, String name, List<Catalog.Title> list, String type, String pages) {
+        for (Catalog.Title t : list.subList(0, Math.min(rowMax(), list.size()))) row.addView(posterCard(t, posterW()));
+        if (list.size() > rowMax() || pages != null && !list.isEmpty()) row.addView(moreCard(v -> ListActivity.open(this, name, list, type, pages)));
     }
 
     /** Movies, TV and Anime: the sites that carry them, then the native catalog (genre chips, posters, load more). */
@@ -1183,13 +1444,37 @@ public class Home extends Activity {
             cardW = App.tv ? 220 : 156;
             cardH = App.tv ? 92 : 62;
         }
-        firstCard = null;   // the remote opens on the first poster, not on a site or a language chip (focusContent)
-        if (category.equals(Cats.ANIME)) titleRow(App.t(R.string.home_new_anime), "", "series", Catalog.NEW_ANIME, -1);
-        String genre = fixedGenre.isEmpty() ? genres.getOrDefault(tab, firstList()) : fixedGenre;
+        firstCard = null;   // the remote opens on the services (Movies, TV) or the first poster (Anime), not on a site
+        if (category.equals(Cats.ANIME)) {   // the tab's list is Popular; above it New, Top rated and Classics, all of the picked genre
+            String of = genres.getOrDefault(tab, "");
+            List<String> chips = new ArrayList<>(java.util.Arrays.asList(Catalog.ANIME_GENRES));
+            chips.add(0, "");
+            col.addView(chipRow(chips, of, false, u(12, 6), u(6, 4)));
+            titleRow(App.t(R.string.home_new_anime), of, "series", Catalog.NEW_ANIME, -1, of);
+            titleRow(App.t(R.string.home_top_rated), of, "series", Catalog.TOP_ANIME + (of.isEmpty() ? "" : ":" + of), -1);
+            titleRow(App.t(R.string.home_classics), of, "series", Catalog.CLASSIC_ANIME, -1, of);
+            if (!of.isEmpty()) fixedGenre += ":" + of;
+        }
+        // Two picks, used together: a language (or All) and a genre (All by default). A language with a genre is that language's
+        // list with only that genre's titles kept (every source's titles say their genres)
+        String lang = pickedLang(), picked = genres.getOrDefault(tab, "");
+        boolean both = fixedGenre.isEmpty() && !lang.isEmpty() && !picked.isEmpty();
+        String genre = !fixedGenre.isEmpty() ? fixedGenre : lang.isEmpty() ? picked : Catalog.LANG + lang;
+        only = both ? picked : "";
+        scanned = kept = 0;
         if (fixedGenre.isEmpty()) platformRow(type);
+        if (fixedGenre.isEmpty() && type.equals("movie") && !App.lowRam()) {
+            boolean kids = picked.equals("Family") || picked.equals("Animation");   // where Home's New for kids leads: the children's studios and film series
+            String who = kids ? App.t(R.string.home_kids) : "";
+            brandRow(App.t(R.string.home_studios), who, "studios", kids ? KIDS : null);
+            brandRow(App.t(R.string.home_film_series), who, kids ? "kidseries" : "filmseries", null);
+        }
         // The chips say which list this is; only the Anime tab has one fixed list, under its own heading
-        col.addView(fixedGenre.isEmpty() ? genreChips() : heading(App.t(R.string.home_popular_animation)));
-        if (genre.startsWith(Catalog.LANG)) languageRows(type, genre.substring(Catalog.LANG.length()));
+        col.addView(fixedGenre.isEmpty() ? genreChips(type) : heading(App.t(R.string.home_popular_animation), genres.getOrDefault(tab, "")));
+        // every pick gets its New and Popular rows over the full list: a language, a genre, or both (that language's, of that genre)
+        if (fixedGenre.isEmpty() && !lang.isEmpty()) languageRows(type, lang, both ? picked : "");
+        else if (fixedGenre.isEmpty() && genre.isEmpty()) allRows(type);
+        else if (fixedGenre.isEmpty() && !picked.equals(Catalog.NEW)) genreRows(type, picked);
         LinearLayout holder = new LinearLayout(this);
         holder.setOrientation(LinearLayout.VERTICAL);
         col.addView(holder);
@@ -1197,38 +1482,157 @@ public class Home extends Activity {
         focusFirst = App.tv && firstCard == null && !skipFocus;   // the list is not here yet: showPage hands the remote over
     }
 
-    /** Under a language's chip: its New and Popular rows (left out while the scraper's file is not there), then All, the full list below. */
-    void languageRows(String type, String language) {
-        titleRow(App.t(R.string.home_new), language, type, "rank=new:" + language, -1);
-        titleRow(App.t(R.string.home_popular), language, type, "rank=popular:" + language, -1);
-        col.addView(heading(App.t(R.string.home_all), language));
+    /** The scraper's lists of a language (languages/<Name>.json) after New: most voted, best rated, and the most voted from before 2000. */
+    static final String[] RANKS = {"popular", "top", "classic"};
+
+    static int rankName(String rank) {
+        return rank.equals("new") ? R.string.home_new : rank.equals("top") ? R.string.home_top_rated : rank.equals("classic") ? R.string.home_classics : R.string.home_popular;
     }
 
-    /** What Movies and TV open on: the viewer's own first language when their country has lists, else New. */
-    static String firstList() {
-        String[] langs = Catalog.languages(App.region());
-        return langs.length > 0 && !localDown ? Catalog.LANG + langs[0] : Catalog.NEW;
+    /**
+     * Under a language's chip: its New, Popular, Top rated and Classics rows (each left out while the scraper's file lacks it), then
+     * All, the full list below. With a genre picked too, the rows keep that genre's titles (a row with none goes).
+     */
+    void languageRows(String type, String language, String only) {
+        String sub = only.isEmpty() ? language : language + " \u00B7 " + only;
+        titleRow(App.t(R.string.home_new), sub, type, "rank=new:" + language, -1, only);
+        for (String r : RANKS) titleRow(App.t(rankName(r)), sub, type, "rank=" + r + ":" + language, -1, only);
+        col.addView(heading(App.t(R.string.home_all), sub));
+    }
+
+    /** Under All and a genre: that genre's titles in the New list and in every language's Popular, Top rated and Classics, then All. */
+    void genreRows(String type, String genre) {
+        titleRow(App.t(R.string.home_new), genre, type, "genre=" + Catalog.NEW, -1, genre);
+        for (String r : RANKS) titleRow(App.t(rankName(r)), genre, type, "rank=" + r + ":All", -1, genre);
+        col.addView(heading(App.t(R.string.home_all), genre));
+    }
+
+    /** Under All and All: the rows a language's page has (Popular, Top rated, Classics: every language together in the scraper's file), then All. */
+    void allRows(String type) {
+        titleRow(App.t(R.string.home_new), "", type, "genre=" + Catalog.NEW, tab);
+        for (String r : RANKS) titleRow(App.t(rankName(r)), "", type, "rank=" + r + ":All", -1);   // each left out while the scraper's file lacks it
+        col.addView(heading(App.t(R.string.home_all)));
+    }
+
+    /**
+     * Kids: films rated for all ages and children's shows (the brand file's "kidstab", built by the scraper's weekly job), live
+     * children's channels, the studios and film series children know, then all the films as a grid that keeps loading.
+     */
+    void kidsTab() {
+        final int id = built;
+        String kids = App.t(R.string.home_kids);
+        LinearLayout top = new LinearLayout(this), low = new LinearLayout(this);
+        for (LinearLayout l : new LinearLayout[]{top, low}) { l.setOrientation(LinearLayout.VERTICAL); l.setClipChildren(false); }
+        col.addView(top);
+        skeleton(row(top), posterW());
+        if (Iptv.ready()) {
+            String region = App.region(), own = region.isEmpty() ? "" : Iptv.country(region.toLowerCase(java.util.Locale.ROOT));
+            channelRow(App.t(R.string.player_channels), Iptv.list("kids", own), across(6, 3, 150), "kids", 0, v ->   // More: the IPTV page on Kids, where the category and language chips change it
+                startActivity(new Intent(this, IptvActivity.class).putExtra("type", "live").putExtra("key", own).putExtra("title", App.t(R.string.home_tab_iptv)).putExtra("cat", "Kids")));
+        } else App.io.execute(() -> { boolean any = !Iptv.all().isEmpty(); runOnUiThread(() -> { if (any && id == built && !isFinishing()) build(); }); });
+        brandRow(App.t(R.string.home_studios), "", "studios", KIDS);
+        brandRow(App.t(R.string.home_film_series), "", "kidseries", null);
+        col.addView(low);
+        focusFirst = App.tv && !skipFocus;
+        Catalog.lane.execute(() -> {
+            List<Catalog.Brand> file = Catalog.brands("kidstab");
+            runOnUiThread(() -> {
+                if (id != built) return;
+                top.removeAllViews();
+                if (file.isEmpty()) { top.addView(note(App.t(R.string.home_catalog_offline))); return; }
+                Catalog.Brand b = file.get(0);
+                String films = App.t(R.string.home_tab_movies), shows = App.t(R.string.home_tab_tv);
+                firstCard = null;   // the remote opens on New, not on the channel row that was here before it
+                kidsRow(top, b, R.string.home_new, films, "movie", "new");
+                kidsRow(top, b, R.string.home_new, shows, "series", "new");
+                kidsRow(top, b, R.string.home_popular, films, "movie", "popular");
+                kidsRow(top, b, R.string.home_popular, shows, "series", "popular");
+                kidsRow(low, b, R.string.home_top_rated, films, "movie", "rated");
+                kidsRow(low, b, R.string.home_top_rated, shows, "series", "rated");
+                low.addView(heading(App.t(R.string.home_all), films));
+                LinearLayout holder = new LinearLayout(this);
+                holder.setOrientation(LinearLayout.VERTICAL);
+                low.addView(holder);
+                if (firstCard != null) focusContent(firstCard);
+                loadPage("movie", Catalog.BRAND + b.id + "/movie", 0, holder, new Grid(holder, posterCols()), id);
+            });
+        });
+    }
+
+    void kidsRow(LinearLayout into, Catalog.Brand b, int name, String of, String kind, String order) {
+        List<Catalog.Title> list = b.list(kind, order);
+        if (list.isEmpty()) return;
+        into.addView(heading(App.t(name), of));
+        posterRow(row(into), App.t(name) + "  \u00B7  " + of, list);
+    }
+
+    /** The language Movies and TV open on: the viewer's own first one when their country has lists, else none ("" = All). */
+    static String firstLang() {
+        String[] own = Catalog.languages(App.region());
+        return own.length > 0 && !localDown ? own[0] : "";
+    }
+
+    String pickedLang() {
+        return langs.getOrDefault(tab, firstLang());
+    }
+
+    static final Map<Integer, String> langs = new HashMap<>();   // tab > its language chip ("" = All); the genre chip is in `genres`
+    String only = "";   // the genre kept out of a language's list, "" = all of it
+    int scanned, kept;  // pages of that list looked through for it, and titles of it found
+    static final int SCAN_PAGES = 30;   // ponytail: a genre is picked out of a language's 600 most popular titles here; the scraper could build language x genre lists if that runs short
+
+    /** The titles of a genre ("" = all of them); null stays null (the list could not be read). */
+    static List<Catalog.Title> ofGenre(List<Catalog.Title> list, String genre) {
+        if (list == null || genre.isEmpty()) return list;
+        List<Catalog.Title> out = new ArrayList<>();
+        for (Catalog.Title t : list) if (ofGenre(t, genre)) out.add(t);
+        return out;
+    }
+
+    /** Is the title of this genre? The chip's name, or the name another source gives the same genre ("Action & Adventure", "Science Fiction"). */
+    static boolean ofGenre(Catalog.Title t, String genre) {
+        String g = t.genres.toLowerCase(java.util.Locale.ROOT), want = genre.toLowerCase(java.util.Locale.ROOT);
+        return g.contains(want) || want.equals("sci-fi") && g.contains("science fiction");
     }
 
     static boolean localDown;   // the language lists could not be reached: open on New until the app restarts
 
-    View genreChips() {
+    /** Two rows of chips, used together: the languages (All first), and under them the genres (All first; New when no language is picked). */
+    View genreChips(String type) {
+        String lang = pickedLang(), picked = genres.getOrDefault(tab, "");
+        List<String> first = new ArrayList<>(), second = new ArrayList<>();
+        String[] own = Catalog.languages(App.region());
+        if (own.length > 0) first.add("");
+        for (String l : own) first.add(l);
+        second.add("");
+        if (lang.isEmpty()) second.add(Catalog.NEW);   // a language's page has its own New row
+        second.addAll(java.util.Arrays.asList(Catalog.GENRES));   // Cinemeta's own keys, as they are
+        LinearLayout rows = new LinearLayout(this);
+        rows.setOrientation(LinearLayout.VERTICAL);
+        rows.setClipChildren(false);
+        rows.setClipToPadding(false);
+        if (!first.isEmpty()) rows.addView(chipRow(first, lang, true, u(12, 6), u(2, 2)));
+        rows.addView(chipRow(second, picked, false, first.isEmpty() ? u(12, 6) : u(6, 4), u(6, 4)));
+        return rows;
+    }
+
+    /** One row of chips. `language`: the row of languages (a pick there keeps the genre), else the row of genres. */
+    View chipRow(List<String> all, String now, boolean language, int top, int bottom) {
         LinearLayout chips = new LinearLayout(this);
         chips.setClipChildren(false);
-        String now = genres.getOrDefault(tab, firstList());
-        // The viewer's own languages first, then New, Popular and the genres (Cinemeta's own keys, as they are)
-        List<String> all = new ArrayList<>();
-        for (String l : Catalog.languages(App.region())) all.add(Catalog.LANG + l);
-        all.add(Catalog.NEW);
-        all.add("");
-        all.addAll(java.util.Arrays.asList(Catalog.GENRES));
         for (String g : all) {
-            TextView c = chip(v -> { genres.put(tab, g); focusGenre = g; build(); });
-            c.setText(g.isEmpty() ? App.t(R.string.home_popular) : g.equals(Catalog.NEW) ? App.t(R.string.home_new) : g.startsWith(Catalog.LANG) ? g.substring(Catalog.LANG.length()) : g);
+            String key = (language ? "l:" : "g:") + g;   // which chip the remote returns to after the screen is drawn again
+            TextView c = chip(v -> {
+                if (language) { langs.put(tab, g); if (genres.getOrDefault(tab, "").equals(Catalog.NEW)) genres.remove(tab); }
+                else genres.put(tab, g);
+                focusGenre = key;
+                build();
+            });
+            c.setText(g.isEmpty() ? App.t(R.string.home_all) : g.equals(Catalog.NEW) ? App.t(R.string.home_new) : g);
             c.setTextColor(g.equals(now) ? BG : TEXT);
             c.setBackground(rounded(g.equals(now) ? TEXT : CARD, dp(22)));
             focusable(c, dp(22));
-            if (App.tv && g.equals(focusGenre)) { focusGenre = null; c.post(c::requestFocus); }
+            if (App.tv && key.equals(focusGenre)) { focusGenre = null; c.post(c::requestFocus); }
             chips.addView(c);
         }
         HorizontalScrollView sc = new HorizontalScrollView(this);
@@ -1238,14 +1642,15 @@ public class Home extends Activity {
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
         lp.setMargins(-slack, 0, -slack, 0);
         sc.setLayoutParams(lp);
-        sc.setPadding(slack, u(12, 6), slack, u(6, 4));
+        sc.setPadding(slack, top, slack, bottom);
         sc.addView(chips);
         return sc;
     }
 
     /** Adds one page of posters to the grid; the next one (or more, for small pages) follows as the page is scrolled (nextPage). `id` drops answers for a screen that was rebuilt. */
     void loadPage(String type, String genre, int skip, LinearLayout holder, Grid grid, int id) {
-        String extra = (genre.isEmpty() ? "" : "genre=" + genre) + (genre.isEmpty() || skip == 0 ? "" : "&") + (skip == 0 ? "" : "skip=" + skip);
+        String extra = genre.startsWith(Aio.ROW) || genre.startsWith(Catalog.BRAND) ? genre + (skip == 0 ? "" : "&skip=" + skip)   // the setup's own list, a brand's whole list
+            : (genre.isEmpty() ? "" : "genre=" + genre) + (genre.isEmpty() || skip == 0 ? "" : "&") + (skip == 0 ? "" : "skip=" + skip);
         List<Catalog.Title> hit = Catalog.cached(type, extra);
         if (hit != null) { showPage(type, genre, skip, holder, grid, id, hit); return; }
         View loading = loadingTile(grid);   // a tile at the end of the grid while the page is on its way
@@ -1255,8 +1660,8 @@ public class Home extends Activity {
             runOnUiThread(() -> {
                 if (id != built) return;
                 grid.remove(loading);
-                if (list == null && genre.startsWith(Catalog.LANG) && !genres.containsKey(tab) && !localDown) {
-                    localDown = true;   // the default list is down: New instead of an error on the tab's first screen
+                if (list == null && genre.startsWith(Catalog.LANG) && !langs.containsKey(tab) && !localDown) {
+                    localDown = true;   // the default list is down: every language's list instead of an error on the tab's first screen
                     build();
                     return;
                 }
@@ -1275,14 +1680,21 @@ public class Home extends Activity {
 
     void showPage(String type, String genre, int skip, LinearLayout holder, Grid grid, int id, List<Catalog.Title> list) {
         // Kitsu lists each season on its own under one IMDb id: a page of 20 can come back shorter, and a show can come again
-        boolean anime = genre.equals(Catalog.POPULAR_ANIME);
+        boolean anime = genre.startsWith(Catalog.POPULAR_ANIME);
         @SuppressWarnings("unchecked") java.util.Set<String> seen = holder.getTag() instanceof java.util.Set ? (java.util.Set<String>) holder.getTag() : new java.util.HashSet<>();
         holder.setTag(seen);
-        for (Catalog.Title t : list) if (seen.add(t.id)) { grid.add(posterCard(t, grid.cell)); stepCards++; }
+        for (Catalog.Title t : list) if (seen.add(t.id) && (only.isEmpty() || ofGenre(t, only))) { grid.add(posterCard(t, grid.cell)); stepCards++; kept++; }
         if (firstCard != null) focusContent(firstCard);
-        if (list.isEmpty() || (!anime && list.size() < 20) || genre.equals(Catalog.NEW) || genre.startsWith(Catalog.PLATFORM)) return;   // New and a platform are one list
+        // The setup's lists page by what it served (its pages can lose a title without an IMDb id here) and end with an empty page
+        int served = list instanceof Aio.Page ? ((Aio.Page) list).served : -1;
+        boolean end = served == 0 || served < 0 && (list.isEmpty() || (!anime && list.size() < 20) || genre.startsWith(Catalog.PLATFORM)) || genre.equals(Catalog.NEW);   // New and a built-in platform are one list
+        if (!only.isEmpty() && ++scanned >= SCAN_PAGES) end = true;   // far enough down the language's list
+        if (end) {
+            if (!only.isEmpty() && kept == 0) holder.addView(text(App.t(R.string.home_nothing_here), sp(15, 13), MUTED, false));   // none of that genre there
+            return;
+        }
         // No "Load more" button: pressing it removed the card the remote was on, so the focus went back to the tabs
-        Runnable next = () -> loadPage(type, genre, skip + (anime ? 20 : list.size()), holder, grid, id);
+        Runnable next = () -> loadPage(type, genre, skip + (served > 0 ? served : anime ? 20 : list.size()), holder, grid, id);
         if (stepCards < STEP_CARDS) { next.run(); return; }   // a source with pages of 20: several at once, the grid is compact
         nextPage = () -> { stepCards = 0; next.run(); };
         page.postDelayed(this::nearEnd, 300);   // a first page shorter than the screen asks for the next one at once
@@ -1293,13 +1705,107 @@ public class Home extends Activity {
 
     void sportsTab() {
         sourcesNote(Sources.SITES);
+        // What is on: events live now and the next ones today (the events sources), then the sports channels of your playlists
+        long now = System.currentTimeMillis() / 1000;
+        List<Events.Event> next = new ArrayList<>(), live = eventsNow(now, next);
+        // Live: your country's sports and the biggest games first. Coming up: the 15 biggest of the next 12 hours, in the order they start
+        next = Events.top(next, 15);
+        next.sort((a, b) -> Long.compare(a.start, b.start));
+        eventRow(App.t(R.string.home_live_now), Events.top(live, 30), now);
+        eventRow(App.t(R.string.home_coming_up), next, now);
+        String channels = App.t(R.string.home_sports_channels);
+        // channels that played for you first, then your country's, then the rest in the list's own order (the sort is stable)
+        List<Iptv.Channel> sports = new ArrayList<>(Iptv.list("cat", "Sports"));
+        String region = App.region().isEmpty() ? java.util.Locale.getDefault().getCountry() : App.region();
+        String home = Iptv.country(region.toLowerCase(java.util.Locale.ROOT));
+        java.util.Set<String> played = new java.util.HashSet<>();
+        for (Iptv.Channel c : Iptv.working()) played.add(c.url);
+        java.util.function.ToIntFunction<Iptv.Channel> rank = c -> (played.contains(c.url) ? 0 : 2) + (c.country.equals(home) ? 0 : 1);
+        sports.sort(java.util.Comparator.comparingInt(rank));
+        channelRow(channels, sports, across(6, 3, 150), "cat", 14, v -> openIptv("cat", "Sports", channels, false));
+        List<Runnable> adds = new ArrayList<>();   // the site cards 30 at a time as the end of the page comes near (all at once stalled the tab)
         for (String cat : new String[]{Cats.SPORTS, Cats.LIVE}) {
             List<Sites.Site> sites = Sites.load().get(cat);
             if (sites == null) continue;
-            col.addView(heading(App.t(cat.equals(Cats.LIVE) ? R.string.home_live_tv_count : R.string.home_sports_sites_count, sites.size())));
+            adds.add(() -> col.addView(heading(App.t(cat.equals(Cats.LIVE) ? R.string.home_live_tv_count : R.string.home_sports_sites_count, sites.size()))));
             Grid grid = new Grid(col);
-            for (Sites.Site s : sites) grid.add(s);
+            for (Sites.Site s : sites) adds.add(() -> grid.add(s));
         }
+        inBatches(adds, 30, built);
+    }
+
+    /**
+     * The events on right now; those starting in the next 12 hours go into `later` when given. The lists are downloaded again when
+     * they are 15 minutes old (the open tab is redrawn if they changed); what is live is worked out from the clock at every draw.
+     */
+    List<Events.Event> eventsNow(long now, List<Events.Event> later) {
+        int at = tab;
+        if (Sources.eventsDue()) Warp.whenSettled(() -> App.io.execute(() -> {
+            Sources.offerEvents();
+            boolean changed = Sources.refresh(Sources.EVENTS);
+            runOnUiThread(() -> { if (changed && tab == at && !isFinishing()) build(); });
+        }));
+        List<Events.Event> live = new ArrayList<>();
+        for (Events.Event e : Sources.events()) {
+            if (e.start <= now) live.add(e);
+            else if (later != null && e.start < now + 12 * 3600) later.add(e);
+        }
+        return live;
+    }
+
+    void eventRow(String title, List<Events.Event> list, long now) {
+        if (list.isEmpty()) return;
+        col.addView(heading(title, String.valueOf(list.size())));
+        LinearLayout r = row();
+        // ponytail: a busy afternoon has 40 games on at once and the row shows the 30 biggest; a sport filter when that is not enough
+        for (Events.Event e : list) r.addView(eventCard(e, now));
+    }
+
+    /** An event: LIVE or its start time, the two sides' badges, its name, and its league (with how many sites show it when more than one). */
+    View eventCard(Events.Event e, long now) {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setPadding(dp(14), dp(10), dp(14), dp(10));
+        card.setBackground(rounded(CARD, dp(14)));
+        LinearLayout top = new LinearLayout(this);
+        top.setGravity(Gravity.CENTER_VERTICAL);
+        boolean live = e.start <= now;
+        String when = live ? App.t(R.string.home_live_badge) : android.text.format.DateFormat.getTimeFormat(this).format(new java.util.Date(e.start * 1000));
+        top.addView(text(when, 12, live ? ACCENT : MUTED, true), new LinearLayout.LayoutParams(0, -2, 1));
+        for (String logo : e.logos) {
+            ImageView badge = new ImageView(this);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(24), dp(24));
+            lp.leftMargin = dp(6);
+            top.addView(badge, lp);
+            loadImage(badge, logo, null, 64);
+        }
+        card.addView(top, new LinearLayout.LayoutParams(-1, dp(24)));
+        TextView name = text(e.title, sp(15, 14), TEXT, true);
+        name.setMaxLines(2);
+        name.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        name.setGravity(Gravity.CENTER_VERTICAL);
+        card.addView(name, new LinearLayout.LayoutParams(-1, 0, 1));
+        String about = e.league.isEmpty() ? e.sport : e.league;
+        if (e.links.size() > 1) about += (about.isEmpty() ? "" : "  \u00B7  ") + App.t(R.string.home_event_sites, e.links.size());
+        TextView under = text(about, 12, MUTED, false);
+        under.setMaxLines(1);
+        under.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        card.addView(under);
+        card.setLayoutParams(cardParams(App.tv ? 250 : 216, App.tv ? 108 : 100));
+        card.setTag("event:" + e.title);
+        focusable(card, dp(14));
+        if (firstCard == null) firstCard = card;
+        card.setOnClickListener(v -> {
+            if (e.links.size() == 1) { openEvent(e.links.get(0)); return; }
+            String[] names = new String[e.links.size()];
+            for (int i = 0; i < names.length; i++) names[i] = e.links.get(i)[0];
+            new AlertDialog.Builder(this).setTitle(e.title).setItems(names, (d, i) -> openEvent(e.links.get(i))).show();
+        });
+        return card;
+    }
+
+    void openEvent(String[] link) {
+        startActivity(WebActivity.open(this, link[0], WebActivity.originOf(link[1]) + "/", link[1]).putExtra("live", true));   // a match: not Continue watching
     }
 
     /** The channels hidden as offline: Restore all, or one of them. A restored channel is never hidden again. */
@@ -1320,7 +1826,19 @@ public class Home extends Activity {
      * IPTV, in the order people reach for channels: what you watched, your stars, your own playlists and pins,
      * your country's channels, then every category and country as a compact list.
      */
+    /** The channel lists are parsed; else they are parsed off the main thread (seconds on a slow TV) and the tab is drawn again. */
+    boolean channelsReady() {
+        if (Iptv.ready()) return true;
+        col.addView(note(App.t(R.string.home_loading_channels)));
+        final int t = tab;
+        App.io.execute(() -> { Iptv.all(); runOnUiThread(() -> { if (tab == t && !isFinishing()) build(); }); });
+        return false;
+    }
+
+    static boolean iptvRefreshTried;   // the IPTV tab fetched the lists itself once this app open (pull down and Settings still can)
+
     void iptvTab() {
+        if (!channelsReady()) return;
         LinearLayout h = new LinearLayout(this);
         h.setGravity(Gravity.CENTER_VERTICAL);
         List<Iptv.Channel> all = Iptv.all();
@@ -1342,15 +1860,23 @@ public class Home extends Activity {
         col.addView(h);
         if (all.isEmpty() && Iptv.mine().isEmpty()) sourcesNote(Sources.PLAYLIST);
         if (all.isEmpty()) {
-            if (!Iptv.loading) Warp.whenSettled(() -> App.io.execute(() -> {
-                boolean ok = Iptv.refresh();
-                runOnUiThread(() -> { if (ok && tab == 5) build(); });
-            }));
+            // No channels: fetch the lists once per app open, then draw the tab again. Not on every drawing: refresh() also says yes when
+            // no list is added (or every channel is hidden), and the tab then refreshed and redrew itself forever (issue #46)
+            if (!Iptv.loading && !iptvRefreshTried) {
+                iptvRefreshTried = true;
+                Warp.whenSettled(() -> App.io.execute(() -> {
+                    boolean ok = Iptv.refresh();
+                    runOnUiThread(() -> { if (ok && tab == IPTV) build(); });
+                }));
+            }
             return;
         }
-        int cols = App.tv ? 6 : 3;
-        channelRow(App.t(R.string.home_continue_watching), Iptv.history(), cols, "history", 99, null);
-        channelRow(App.t(R.string.home_favorites), Iptv.favorites(), cols, "fav", 14, v -> openIptv("fav", "", App.t(R.string.home_favorites), false));
+        int cols = across(6, 3, 150);
+        // Mature channels are not on this tab at all, even in Continue watching and Favorites: the 18+ tab has its own
+        List<Iptv.Channel> cleanHist = new ArrayList<>();
+        for (Iptv.Channel c : Iptv.history()) if (!c.adult) cleanHist.add(c);
+        channelRow(App.t(R.string.home_continue_watching), cleanHist, cols, "history", 99, null);
+        channelRow(App.t(R.string.home_favorites), Iptv.list("fav", ""), cols, "fav", 14, v -> openIptv("fav", "", App.t(R.string.home_favorites), false));
         // What you added yourself: a row per playlist under the name you gave it, single stream links together
         List<String> keys = new ArrayList<>(Iptv.mine());
         keys.add(Iptv.STREAMS);
@@ -1362,8 +1888,12 @@ public class Home extends Activity {
         }
         // Pinned lists (a country or category with its chips), each with an All tile that opens it filtered
         for (Iptv.Pin p : Iptv.pins()) {
+            List<Iptv.Channel> pinned = Iptv.filter(Iptv.list(p.type, p.key), p.cat, p.lang);
+            boolean clean = false;
+            for (Iptv.Channel c : pinned) if (!c.adult) { clean = true; break; }
+            if (!clean) continue;   // a mature pin belongs on the 18+ tab, not here
             String title = p.title + (p.cat.isEmpty() ? "" : ", " + groupName(p.cat)) + (p.lang.isEmpty() ? "" : ", " + p.lang);
-            channelRow("\uD83D\uDCCC  " + title, Iptv.filter(Iptv.list(p.type, p.key), p.cat, p.lang), cols, "pin", 0,
+            channelRow("\uD83D\uDCCC  " + title, pinned, cols, "pin", 0,
                 v -> startActivity(new Intent(this, IptvActivity.class).putExtra("type", p.type).putExtra("key", p.key)
                     .putExtra("title", p.title).putExtra("cat", p.cat).putExtra("lang", p.lang)));
         }
@@ -1372,7 +1902,274 @@ public class Home extends Activity {
         if (!country.isEmpty()) channelRow(Iptv.flag(country) + "  " + country, Iptv.list("country", country), cols, "country", 0, v -> openIptv("country", country, country, false));
         // Categories and countries (a few hundred cards) come a frame later, so the tab shows up at once
         final int id = built;
-        col.post(() -> { if (id == built && tab == 5) iptvGroups(country); });
+        col.post(() -> { if (id == built && tab == IPTV) iptvGroups(country); });
+    }
+
+    // ---- 18+ tab: hidden, shown by either of two switches. Tapping the version line in Settings, About 10
+    // times (Android's developer-options tap count) turns it on for good, 10 more taps turn that off. Holding
+    // Menu for 10 seconds on a tab screen, or 10 taps on the logo, shows it until the app leaves the screen (App
+    // clears that); doing it again locks it again. The permanent switch wins while it is on.
+
+    boolean navMature;   // the tab bar was drawn with the 18+ tab in it
+    int aboutTaps;
+    long tappedAt;
+    Runnable tapOnce;   // a fixed section heading that counts taps (About); set just before its section() call
+    Toast tapToast;
+
+    /**
+     * 10 taps on Settings, About (its heading and version line) turn the permanent 18+ switch on or off; on the logo, the one for this
+     * app open. Nothing shows before the 6th. Leaving the screen or 3 seconds without a tap restart the count.
+     */
+    void tapped(boolean logo) {
+        long at = android.os.SystemClock.uptimeMillis();
+        if (at - tappedAt > 3000) aboutTaps = 0;
+        tappedAt = at;
+        boolean perm = App.prefs.getBoolean("adultPerm", false);
+        String words;
+        if (++aboutTaps >= 10) {
+            aboutTaps = 0;
+            if (logo) {   // the tab in the bar is the answer
+                if (tapToast != null) tapToast.cancel();
+                toggleMatureSession();
+                return;
+            }
+            setMaturePermanent(!perm);
+            words = App.t(perm ? R.string.home_mature_perm_off : R.string.home_mature_perm_on);
+        } else if (aboutTaps < 6) return;
+        else words = App.t(R.string.home_mature_taps_left, 10 - aboutTaps);
+        if (tapToast != null) tapToast.cancel();
+        tapToast = Toast.makeText(this, words, Toast.LENGTH_SHORT);
+        tapToast.show();
+    }
+
+    /** The permanent switch: on carries the tab on its own (the app-open one is cleared), off locks both. */
+    void setMaturePermanent(boolean on) {
+        App.prefs.edit().putBoolean("adultPerm", on).putBoolean("adult", false).apply();
+        refreshNav();
+        build();
+    }
+
+    // ---- the app-open switch: hold Menu (or the logo, on a phone) for 10 seconds, a countdown bar shows the seconds ----
+
+    static final long HOLD_MS = 10000;
+    View holdTrack, holdFill;
+    TextView holdLabel;
+    boolean holding, swallowMenuUp, holdByKey;
+    long holdFrom;
+
+    final Runnable holdTick = new Runnable() {
+        @Override public void run() {
+            if (!holding) return;
+            long left = HOLD_MS - (android.os.SystemClock.uptimeMillis() - holdFrom);
+            if (left <= 0) { toggleMatureSession(); return; }
+            if (holdFill != null && holdTrack != null) {
+                android.view.ViewGroup.LayoutParams lp = holdFill.getLayoutParams();
+                lp.width = (int) (holdTrack.getWidth() * (1f - (float) left / HOLD_MS));
+                holdFill.setLayoutParams(lp);
+            }
+            if (holdLabel != null) holdLabel.setText(App.t(R.string.home_mature_holding, (left + 999) / 1000));
+            col.postDelayed(this, 100);
+        }
+    };
+
+    static final int TAP_MS = 600;
+    final Runnable holdShows = () -> { if (holding) showHoldBar(); };
+
+    void startHold(boolean byKey) {
+        if (holding) return;
+        holding = true;
+        holdByKey = byKey;
+        holdFrom = android.os.SystemClock.uptimeMillis();
+        if (byKey) showHoldBar();
+        else col.postDelayed(holdShows, TAP_MS);   // a finger: only once it is a hold, a tap shows nothing
+        col.removeCallbacks(holdTick);
+        col.post(holdTick);
+    }
+
+    void cancelHold() {
+        holding = false;
+        if (col != null) { col.removeCallbacks(holdTick); col.removeCallbacks(holdShows); }
+        hideHoldBar();
+    }
+
+    /** A completed hold: while the permanent switch is on there is nothing to show, and the hold says so instead. */
+    void toggleMatureSession() {
+        holding = false;
+        hideHoldBar();
+        if (App.prefs.getBoolean("adultPerm", false)) toast(App.t(R.string.home_mature_perm_on));
+        else setMatureShown(!App.prefs.getBoolean("adult", false));
+        if (holdByKey) swallowMenuUp = true;   // the Menu still being held: its release must not open a card's options
+    }
+
+    /** The logo: a finger can hold it the same way (phones have no Menu button), and 10 taps, or presses of OK, do what the hold does. */
+    void holdable(android.view.View v) {
+        v.setContentDescription("AnantPlay");
+        if (App.tv) focusable(v, dp(8));   // above Search: some remotes have no Menu key
+        v.setOnClickListener(x -> tapped(true));
+        v.setOnTouchListener((view, e) -> {
+            int a = e.getActionMasked();
+            if (a == android.view.MotionEvent.ACTION_DOWN) startHold(false);
+            else if (a == android.view.MotionEvent.ACTION_UP || a == android.view.MotionEvent.ACTION_CANCEL) {
+                cancelHold();
+                if (a == android.view.MotionEvent.ACTION_UP && e.getEventTime() - e.getDownTime() < TAP_MS) view.performClick();
+            }
+            return true;
+        });
+    }
+
+    /** The countdown at the top while Menu (or the logo) is held: words and a filling track. */
+    void showHoldBar() {
+        hideHoldBar();
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setGravity(Gravity.CENTER_HORIZONTAL);
+        box.setPadding(dp(10), dp(10), dp(10), dp(8));
+        holdLabel = text(App.t(R.string.home_mature_holding, HOLD_MS / 1000), sp(14, 13), TEXT, true);
+        holdLabel.setBackground(rounded(CARD_HI, dp(16)));
+        holdLabel.setPadding(dp(16), dp(7), dp(16), dp(7));
+        box.addView(holdLabel);
+        FrameLayout track = new FrameLayout(this);
+        track.setBackground(rounded(CARD, dp(5)));
+        LinearLayout.LayoutParams tp = new LinearLayout.LayoutParams(dp(260), dp(10));
+        tp.topMargin = dp(8);
+        track.setLayoutParams(tp);
+        holdFill = new View(this);
+        holdFill.setBackground(rounded(ACCENT, dp(5)));
+        holdFill.setLayoutParams(new FrameLayout.LayoutParams(0, -1));
+        track.addView(holdFill);
+        box.addView(track);
+        holdTrack = box;
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.CENTER_HORIZONTAL);
+        lp.topMargin = dp(24);
+        ((android.view.ViewGroup) getWindow().getDecorView()).addView(box, lp);
+    }
+
+    void hideHoldBar() {
+        if (holdTrack != null && holdTrack.getParent() instanceof android.view.ViewGroup)
+            ((android.view.ViewGroup) holdTrack.getParent()).removeView(holdTrack);
+        holdTrack = holdFill = null;
+        holdLabel = null;
+    }
+
+    /** Shows or hides the 18+ tab and its content for this app open, drawing the tab bar again to match. */
+    void setMatureShown(boolean show) {
+        App.prefs.edit().putBoolean("adult", show).apply();
+        refreshNav();
+        build();
+    }
+
+    /** The page again inside a fresh tab bar (the 18+ tab in or out of it); the page and its scroll are kept. */
+    void refreshNav() {
+        if (!tabs() || page == null) return;
+        android.view.ViewGroup parent = (android.view.ViewGroup) page.getParent();
+        if (parent != null) parent.removeView(page);
+        setContentView(withNav(page));
+    }
+
+    static String matureView = "";   // the 18+ tab's view: "" live channels and videos, "movie" or "series"
+
+    /**
+     * 18+: only mature things, reached only while the tab is shown (About taps or the Menu hold). Three views on chips:
+     * live channels and videos (its own Continue watching and Favorites, Adult Sites, live channels, then videos in rows
+     * by kind and studio), Movies and Series (the sites in one row, the mature studios, the Erotic list). Sources are
+     * managed from the Sources button (top right) only; the Lock button hides the tab again.
+     */
+    void matureTab() {
+        LinearLayout top = new LinearLayout(this);
+        top.setGravity(Gravity.CENTER_VERTICAL);
+        top.addView(heading(App.t(R.string.home_tab_mature)), new LinearLayout.LayoutParams(0, -2, 1));
+        TextView sourcesBtn = chip(v -> openSources());
+        sourcesBtn.setText(App.t(R.string.sources_title));
+        sourcesBtn.setBackground(rounded(CARD, dp(22)));
+        top.addView(sourcesBtn);
+        if (!App.prefs.getBoolean("adultPerm", false)) {   // permanently on: only the About taps turn it off, so no Lock button
+            TextView lock = chip(v -> setMatureShown(false));
+            lock.setText(App.t(R.string.home_mature_lock));
+            lock.setBackground(rounded(CARD, dp(22)));
+            top.addView(lock);
+        }
+        col.addView(top);
+        LinearLayout views = new LinearLayout(this);
+        views.setPadding(0, u(4, 2), 0, u(8, 6));
+        String[] keys = {"", "movie", "series"};
+        int[] names = {R.string.home_adult_live_videos, R.string.home_tab_movies, R.string.home_tab_series};
+        for (int i = 0; i < keys.length; i++) {
+            String k = keys[i], key = "m:" + k;   // the chip the remote returns to after the tab is drawn again
+            boolean on = k.equals(matureView);
+            TextView c = chip(v -> { matureView = k; focusGenre = key; build(); });
+            c.setText(App.t(names[i]));
+            c.setTextColor(on ? BG : TEXT);
+            c.setBackground(rounded(on ? TEXT : CARD, dp(22)));
+            if (App.tv && key.equals(focusGenre)) { focusGenre = null; c.post(c::requestFocus); }
+            views.addView(c);
+        }
+        col.addView(views);
+        if (!matureView.isEmpty()) { matureTitles(matureView); return; }
+        if (!channelsReady()) return;
+
+        int cols = across(6, 3, 150);
+        List<Iptv.Channel> hist = new ArrayList<>();
+        for (Iptv.Channel c : Iptv.history()) if (c.adult) hist.add(c);
+        channelRow(App.t(R.string.home_continue_watching), hist, cols, "history", 99, null);
+        List<Iptv.Channel> favs = new ArrayList<>();
+        for (Iptv.Channel c : Iptv.favorites()) if (c.adult) favs.add(c);
+        channelRow(App.t(R.string.home_favorites), favs, cols, "fav", 14, v -> openIptv("adultfav", "", App.t(R.string.home_group_mature), false));
+        // Adult Sites right after your own rows: yours first (newest first), then the sources'
+        List<Sites.Site> sites = new ArrayList<>(Sites.adultCustom());
+        for (Sites.Site s : Sites.adultSites()) {
+            boolean dup = false;
+            for (Sites.Site mine : sites) if (mine.url.equals(s.url) || Sites.hostOf(mine.url).equals(Sites.hostOf(s.url))) dup = true;
+            if (!dup) sites.add(s);
+        }
+        col.addView(heading(App.t(R.string.home_adult_sites), sites.isEmpty() ? "" : String.valueOf(sites.size())));
+        if (sites.isEmpty()) col.addView(note(App.t(R.string.home_mature_sites_none)));
+        int w = cardW, h = cardH;   // compact site cards (icon and name only), the + first in the same row
+        cardW = App.tv ? 158 : 122;
+        cardH = App.tv ? 48 : 46;
+        LinearLayout siteRowBox = row();
+        siteRowBox.addView(addAdultSiteCard());
+        boolean moreSites = sites.size() > Sites.ROW_MAX + 2;
+        for (Sites.Site s : moreSites ? sites.subList(0, Sites.ROW_MAX) : sites) {
+            View card = siteCard(s, true);
+            card.setMinimumWidth(dp(App.tv ? 158 : 122));   // the full site name shows: wider when the name needs it
+            card.getLayoutParams().width = -2;
+            siteRowBox.addView(card);
+        }
+        if (moreSites) siteRowBox.addView(allCard(Cats.ADULT, sites.size()));
+        cardW = w;
+        cardH = h;
+        List<Iptv.Channel> live = Iptv.list("adultlive", "");
+        Map<String, List<Iptv.Channel>> rows = Iptv.adultRows();
+        if (live.isEmpty() && rows.isEmpty()) col.addView(note(App.t(Iptv.loading ? R.string.home_loading_channels : R.string.home_mature_none)));
+        String liveName = App.t(R.string.home_adult_iptv);
+        channelRow(liveName, live, cols, "adult", 14, v -> openIptv("adultlive", "", liveName, false));
+        if (!rows.isEmpty()) col.addView(heading(App.t(R.string.home_adult_videos)));
+        int vodCols = across(4, 2, 260);   // video rows: fewer, wider tiles
+        for (Map.Entry<String, List<Iptv.Channel>> e : rows.entrySet()) {
+            String name = e.getKey().isEmpty() ? App.t(R.string.home_adult_others) : e.getKey();
+            channelRow(name, e.getValue(), vodCols, "vod", 14, v -> openIptv("adultrow", e.getKey(), name, false));
+        }
+    }
+
+    /** The 18+ tab's Movies or Series: the sites for them in one row, the mature studios, then the Erotic list as a grid. */
+    void matureTitles(String type) {
+        List<Sites.Site> sites = Sites.load().get(type.equals("movie") ? Cats.MOVIES : Cats.TV);
+        if (sites != null) {
+            cardW = App.tv ? 210 : 150;   // the slim site cards of the Movies and TV tabs
+            cardH = App.tv ? 62 : 54;
+            siteRow(type.equals("movie") ? Cats.MOVIES : Cats.TV, sites);
+            cardW = App.tv ? 220 : 156;
+            cardH = App.tv ? 92 : 62;
+        }
+        firstCard = null;   // the remote opens on the first poster, not on a site
+        brandRow(App.t(R.string.home_studios), "", "mature", null);
+        if (type.equals("movie")) brandRow(App.t(R.string.home_film_series), "", "matureseries", null);
+        col.addView(heading("Erotic"));
+        LinearLayout holder = new LinearLayout(this);
+        holder.setOrientation(LinearLayout.VERTICAL);
+        col.addView(holder);
+        loadPage(type, Catalog.EROTIC + type, 0, holder, new Grid(holder, posterCols()), built);
+        focusFirst = App.tv && firstCard == null && !skipFocus;
     }
 
     /** A row of channel tiles under its name and count. The All tile shows from `allFrom` channels up (0: always), when there is somewhere to go. */
@@ -1380,43 +2177,64 @@ public class Home extends Activity {
         if (list.isEmpty()) return;
         col.addView(heading(title, String.valueOf(list.size())));
         LinearLayout r = row();
-        for (Iptv.Channel c : list.subList(0, Math.min(kind.equals("history") ? list.size() : 14, list.size()))) r.addView(channelCard(c, cols, kind));
+        for (Iptv.Channel c : list.subList(0, Math.min(kind.equals("history") ? list.size() : 14, list.size()))) r.addView(channelCard(c, cols, kind, kind.equals("history") ? null : list));
         if (all == null || list.size() <= allFrom) return;
-        TextView more = text(App.t(R.string.home_all_count, list.size()), sp(14, 13), TEXT, true);
+        TextView more = text(kind.equals("kids") ? App.t(R.string.home_more_arrow) : App.t(R.string.home_all_count, list.size()), sp(14, 13), TEXT, true);
         more.setGravity(Gravity.CENTER);
-        more.setLayoutParams(cardParams(squareDp(cols), squareDp(cols)));
+        more.setLayoutParams(cardParams(squareDp(cols), kind.equals("vod") ? squareDp(cols) * 9 / 16 : squareDp(cols)));
         more.setBackground(rounded(CARD, dp(14)));
         focusable(more, dp(14));
         more.setOnClickListener(all);
         r.addView(more);
     }
 
-    /** The viewer's country by category (under its channel row), then every country, then every category, as slim cards: icon, name, how many. */
+    /**
+     * The viewer's country by category (under its channel row), then every country, then every category, as slim cards: icon, name, how
+     * many. A few hundred cards: added a batch at a time as the end of the page comes near, not all on every redraw.
+     */
     void iptvGroups(String own) {
-        int cols = App.tv ? 5 : 2;
+        int cols = across(5, 2, 230);
         Map<String, List<Iptv.Channel>> byCat = Iptv.groups("cat"), by = Iptv.groups("country");
         List<Iptv.Channel> mine = by.get(own);
+        List<Runnable> adds = new ArrayList<>();
         if (mine != null) {
             Grid local = new Grid(col, cols);
             for (String cat : byCat.keySet()) {   // the categories' own order
                 int n = 0;
                 for (Iptv.Channel c : mine) if (java.util.Arrays.asList(c.cats).contains(cat)) n++;
                 if (n == 0) continue;
-                View card = groupCard(local.cell, Iptv.emoji(cat), groupName(cat), n, "country", own);
-                card.setOnClickListener(v -> startActivity(new Intent(this, IptvActivity.class).putExtra("type", "country").putExtra("key", own)
-                    .putExtra("title", own).putExtra("cat", cat)));
-                local.add(card);
+                int count = n;
+                adds.add(() -> {
+                    View card = groupCard(local.cell, Iptv.emoji(cat), groupName(cat), count, "country", own);
+                    card.setOnClickListener(v -> startActivity(new Intent(this, IptvActivity.class).putExtra("type", "country").putExtra("key", own)
+                        .putExtra("title", own).putExtra("cat", cat)));
+                    local.add(card);
+                });
             }
         }
-        col.addView(heading(App.t(R.string.home_countries)));
         Grid countries = new Grid(col, cols);
-        if (mine != null) countries.add(groupCard(countries.cell, Iptv.flag(own), own, mine.size(), "country", own));
-        for (Map.Entry<String, List<Iptv.Channel>> e : by.entrySet()) if (!e.getKey().equals(own)) countries.add(groupCard(countries.cell, Iptv.flag(e.getKey()), e.getKey(), e.getValue().size(), "country", e.getKey()));
-        col.addView(heading(App.t(R.string.home_categories)));
+        adds.add(() -> col.addView(heading(App.t(R.string.home_countries))));
+        if (mine != null) adds.add(() -> countries.add(groupCard(countries.cell, Iptv.flag(own), own, mine.size(), "country", own)));
+        for (Map.Entry<String, List<Iptv.Channel>> e : by.entrySet())
+            if (!e.getKey().equals(own)) adds.add(() -> countries.add(groupCard(countries.cell, Iptv.flag(e.getKey()), e.getKey(), e.getValue().size(), "country", e.getKey())));
         Grid cats = new Grid(col, cols);
+        adds.add(() -> col.addView(heading(App.t(R.string.home_categories))));
         int working = Iptv.working().size();
-        if (working > 0) cats.add(groupCard(cats.cell, "\u2705", App.t(R.string.home_working_channels), working, "working", ""));
-        for (Map.Entry<String, List<Iptv.Channel>> e : byCat.entrySet()) cats.add(groupCard(cats.cell, Iptv.emoji(e.getKey()), groupName(e.getKey()), e.getValue().size(), "cat", e.getKey()));
+        if (working > 0) adds.add(() -> cats.add(groupCard(cats.cell, "\u2705", App.t(R.string.home_working_channels), working, "working", "")));
+        for (Map.Entry<String, List<Iptv.Channel>> e : byCat.entrySet()) {
+            if (e.getKey().equals(Iptv.ADULT_NAME)) continue;   // Mature is not an IPTV category: it lives on the 18+ tab
+            adds.add(() -> cats.add(groupCard(cats.cell, Iptv.emoji(e.getKey()), groupName(e.getKey()), e.getValue().size(), "cat", e.getKey())));
+        }
+        inBatches(adds, 30, built);
+    }
+
+    /** Runs `adds` (each puts views at the end of the page) 30 at a time: the next batch once the end of the page comes near. */
+    void inBatches(List<Runnable> adds, int batch, int id) {
+        for (Runnable r : adds.subList(0, Math.min(batch, adds.size()))) r.run();
+        if (adds.size() <= batch) return;
+        View end = new View(this);
+        col.addView(end, new LinearLayout.LayoutParams(-1, 1));
+        whenNear(end, () -> { col.removeView(end); if (id == built) inBatches(adds.subList(batch, adds.size()), batch, id); });
     }
 
     View groupCard(int w, String icon, String label, int n, String type, String key) {
@@ -1491,18 +2309,78 @@ public class Home extends Activity {
         a.startActivity(new Intent(a, Home.class).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP));
     }
 
+    /** The floating home button in an adult site or player: back to the app's home on the 18+ tab. */
+    static void goMature(Activity a) {
+        tab = MATURE;
+        a.startActivity(new Intent(a, Home.class).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP).putExtra("mature", true));
+    }
+
+    @Override protected void onNewIntent(Intent i) {
+        super.onNewIntent(i);
+        setIntent(i);
+        if (i.getBooleanExtra("mature", false)) tab = MATURE;
+        if (getClass() == Home.class && openLink(i.getData())) { refreshNav(); build(); }   // the rail too: a link may have shown the 18+ tab
+    }
+
+    static final String[] LINK_TABS = {"home", "movies", "tv", "sports", "anime", "kids", "iptv", "mature", "settings"};   // by tab
+
+    /**
+     * anantplay:// links, from adb, launchers and other apps (not web pages: the filter is not BROWSABLE). A tab, with its chips:
+     * anantplay://movies?lang=Hindi&genre=Action (lang=All for All). A page, opened over Home: anantplay://title/movie/tt1375666
+     * (?name=, ?anime=1), anantplay://search?q=batman, anantplay://sites/Movies or anantplay://sites?language=Hindi,
+     * anantplay://platform/<id>?kind=series, anantplay://sources, anantplay://downloads. anantplay://mature shows the 18+ tab (as About taps
+     * do) and opens it. True when it picked a tab (the caller draws it).
+     */
+    boolean openLink(Uri u) {
+        if (u == null || !"anantplay".equalsIgnoreCase(u.getScheme()) || u.getHost() == null) return false;
+        String host = u.getHost().toLowerCase(java.util.Locale.ROOT), lang = u.getQueryParameter("lang"), genre = u.getQueryParameter("genre");
+        List<String> path = u.getPathSegments();
+        int t = java.util.Arrays.asList(LINK_TABS).indexOf(host);
+        if (t >= 0) {
+            if (lang != null) langs.put(t, lang.equalsIgnoreCase("all") ? "" : lang);
+            if (genre != null) genres.put(t, genre.equalsIgnoreCase("all") ? "" : genre);
+            if (t == MATURE) App.prefs.edit().putBoolean("adult", true).apply();
+            tab = t;
+            return true;
+        }
+        Intent i = null;
+        switch (host) {
+            case "title":
+                if (path.size() >= 2) i = new Intent(this, TitleActivity.class).putExtra("type", path.get(0)).putExtra("id", path.get(1))
+                    .putExtra("name", u.getQueryParameter("name")).putExtra("anime", "1".equals(u.getQueryParameter("anime")));
+                break;
+            case "search": i = new Intent(this, SearchActivity.class).putExtra("q", u.getQueryParameter("q")); break;
+            case "sites":
+                String language = u.getQueryParameter("language");
+                for (String c : Cats.ORDER) if (!path.isEmpty() && c.equalsIgnoreCase(path.get(0))) i = new Intent(this, CategoryActivity.class).putExtra("category", c);
+                if (language != null) i = new Intent(this, CategoryActivity.class).putExtra("language", language);
+                break;
+            case "platform": if (!path.isEmpty()) i = new Intent(this, PlatformActivity.class).putExtra("platform", path.get(0)).putExtra("kind", u.getQueryParameter("kind")); break;
+            case "sources": i = new Intent(this, SourcesActivity.class); break;
+            case "downloads": i = new Intent(this, DownloadsActivity.class); break;
+        }
+        if (i != null) startActivity(i);
+        return false;
+    }
+
     View channelCard(Iptv.Channel c, int cols, String row) {
+        return channelCard(c, cols, row, null);
+    }
+
+    /** `from`: the row's whole list, what the player's Channels strip and +/- go through (null: the channel's category). */
+    View channelCard(Iptv.Channel c, int cols, String row, List<Iptv.Channel> from) {
+        boolean vod = row.equals("vod");   // a video list's group row: wide tile, cover fills it (no margins)
         int px = dp(squareDp(cols));
-        View t = channelTile(c, null, px);
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(px, px);
+        View t = channelTile(c, null, px, vod);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(px, vod ? px * 9 / 16 : px);
         lp.setMargins(0, 0, dp(gapDp), 0);
         t.setLayoutParams(lp);
         focusable(t, dp(14));
         t.setTag("c" + c.url);
         if (firstCard == null) firstCard = t;
-        t.setOnClickListener(v -> Iptv.play(this, c));
+        t.setOnClickListener(v -> Iptv.play(this, c, from));
         // Hold OK (or press Menu): take it off this row, or star it
-        t.setOnLongClickListener(v -> {
+        onHold(t, v -> {
             List<String> items = new ArrayList<>();
             List<Runnable> actions = new ArrayList<>();
             if (row.equals("history")) { items.add(App.t(R.string.home_remove_continue)); actions.add(() -> Iptv.removeFromHistory(c.url)); }
@@ -1517,6 +2395,14 @@ public class Home extends Activity {
 
     /** A square channel tile: logo (or its first letter) over the name and group. Reused by the channel grid. */
     View channelTile(Iptv.Channel c, View reuse, int size) {
+        return channelTile(c, reuse, size, false);
+    }
+
+    /**
+     * `vod`: a video tile (wide, made by the caller): the cover fills the whole tile edge to edge, no padding
+     * or letterbox margins, and the name sits on a dark fade at the bottom. Channels keep the square tile above.
+     */
+    View channelTile(Iptv.Channel c, View reuse, int size, boolean vod) {
         FrameLayout t, box;
         LinearLayout info;
         TextView letter, name, sub;
@@ -1529,10 +2415,16 @@ public class Home extends Activity {
             letter.setGravity(Gravity.CENTER);
             box.addView(letter, new FrameLayout.LayoutParams(-1, -1));
             logo = new ImageView(this);
-            logo.setScaleType(ImageView.ScaleType.FIT_CENTER);
-            logo.setPadding(dp(14), dp(12), dp(14), dp(4));
+            logo.setScaleType(vod ? ImageView.ScaleType.CENTER_CROP : ImageView.ScaleType.FIT_CENTER);
+            if (!vod) logo.setPadding(dp(14), dp(12), dp(14), dp(4));
             box.addView(logo, new FrameLayout.LayoutParams(-1, -1));
-            t.addView(box, new FrameLayout.LayoutParams(-1, size * 11 / 20, Gravity.TOP));
+            if (vod) {
+                t.setOutlineProvider(new android.view.ViewOutlineProvider() {
+                    @Override public void getOutline(View v, android.graphics.Outline o) { o.setRoundRect(0, 0, v.getWidth(), v.getHeight(), dp(14)); }
+                });
+                t.setClipToOutline(true);   // the cover is cropped square inside the tile's rounded corners
+            }
+            t.addView(box, new FrameLayout.LayoutParams(-1, vod ? -1 : size * 11 / 20, Gravity.TOP));
             info = new LinearLayout(this);
             info.setOrientation(LinearLayout.VERTICAL);
             info.setGravity(Gravity.CENTER_HORIZONTAL);
@@ -1546,7 +2438,13 @@ public class Home extends Activity {
             sub.setEllipsize(TextUtils.TruncateAt.END);
             info.addView(name);
             info.addView(sub);
-            t.addView(info, new FrameLayout.LayoutParams(-1, size * 9 / 20, Gravity.BOTTOM));
+            if (vod) {
+                info.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, new int[]{0x00000000, 0xB3000000}));
+                info.setPadding(dp(10), dp(20), dp(10), dp(8));
+            info.setGravity(Gravity.START);   // a video: name and kind both on the left
+            name.setGravity(Gravity.START);
+                t.addView(info, new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM));
+            } else t.addView(info, new FrameLayout.LayoutParams(-1, size * 9 / 20, Gravity.BOTTOM));
         } else {
             t = (FrameLayout) reuse;
             box = (FrameLayout) t.getChildAt(0);
@@ -1555,18 +2453,23 @@ public class Home extends Activity {
             info = (LinearLayout) t.getChildAt(1);
             name = (TextView) info.getChildAt(0);
             sub = (TextView) info.getChildAt(1);
+            logo.setScaleType(vod ? ImageView.ScaleType.CENTER_CROP : ImageView.ScaleType.FIT_CENTER);
+            logo.setPadding(vod ? 0 : dp(14), vod ? 0 : dp(12), vod ? 0 : dp(14), vod ? 0 : dp(4));
         }
-        box.setBackground(rounded(CARD_HI, dp(14)));   // logos sit on one quiet tone, not a colour per channel
+        box.setBackground(rounded(vod ? 0 : CARD_HI, dp(14)));   // logos sit on one quiet tone, not a colour per channel (a cover fills a video tile)
         letter.setText(c.name.substring(0, 1).toUpperCase(java.util.Locale.ROOT));
         letter.setVisibility(View.VISIBLE);
         logo.setImageDrawable(null);
         logo.setTag(null);
         if (c.logo.startsWith("http")) loadImage(logo, c.logo, letter, 200);
-        name.setText((Iptv.isFavorite(c) ? "\u2665 " : "") + c.name);
+        String top = c.name;
+        if (vod && top.startsWith("[")) { int end = top.indexOf(']'); if (end > 0) top = top.substring(end + 1).trim(); }   // the studio is the row's name here
+        name.setText((Iptv.isFavorite(c) ? "\u2665 " : "") + top);
+        name.setTextColor(vod ? Color.WHITE : TEXT);   // on the fade over a cover, or on the card tone
         List<String> cats = new ArrayList<>();
         for (String k : c.cats) cats.add(groupName(k));
         StringBuilder s = new StringBuilder(TextUtils.join(", ", cats));
-        if (c.adult && !c.source.isEmpty()) s = new StringBuilder(c.source);   // adult channels: which list they came from
+        if (c.adult) s = new StringBuilder(Iptv.adultLive(c) || Iptv.adultRow(c).isEmpty() ? c.source : Iptv.adultRow(c));   // adult: a video's kind or studio, a channel's list
         else if (c.cats[0].equals(Iptv.MINE) && !c.group.isEmpty()) s = new StringBuilder(groupName(c.group));   // your own playlists: their own group names
         else if (!c.country.isEmpty()) s.append("  \u00B7  ").append(c.country);
         sub.setText(s);
@@ -1707,14 +2610,16 @@ public class Home extends Activity {
         news.setText(App.t(R.string.home_whats_new));
         install.setText(App.t(R.string.home_install));
         install.setBackground(rounded(ACCENT, dp(22)));
+        java.util.function.Consumer<String> progress = status -> {
+            boolean failed = status.startsWith(App.t(R.string.update_failed, ""));
+            install.setText(failed ? App.t(R.string.home_install) : status);
+            install.setEnabled(failed);
+            if (failed) toast(status);
+        };
+        if (Update.installing) { install.setEnabled(false); Update.watch(progress); }   // rebuilt mid-download: this button carries on showing it
         install.setOnClickListener(v -> {
             install.setEnabled(false);
-            Update.install(status -> {
-                boolean failed = status.startsWith(App.t(R.string.update_failed, ""));
-                install.setText(failed ? App.t(R.string.home_install) : status);
-                install.setEnabled(failed);
-                if (failed) toast(status);
-            });
+            Update.install(progress);
         });
         TextView later = chip(v -> { Update.skip(version); build(); });
         later.setText(App.t(R.string.home_later));
@@ -1731,7 +2636,7 @@ public class Home extends Activity {
         TextView sourcesValue = new TextView(this);
         secBox.addView(settingRow(R.drawable.ic_folder, App.t(R.string.sources_title), App.t(R.string.sources_settings_help), sourcesValue, v -> openSources()));
         int nSources = 0;
-        for (Sources.Source src : Sources.added()) if (!src.adult || App.prefs.getBoolean("adult", false)) nSources++;   // 18+ ones only count once they show
+        for (Sources.Source src : Sources.added()) if (!src.adult || Iptv.adultShown()) nSources++;   // 18+ ones only count once they show
         sourcesValue.setText(nSources == 0 ? App.t(R.string.home_none) : App.t(R.string.sources_count, nSources));
         sourcesValue.setTextColor(nSources == 0 ? ACCENT : GREEN);
         single(R.drawable.ic_home);
@@ -1741,9 +2646,19 @@ public class Home extends Activity {
         boolean local = Catalog.languages(region).length > 0;
         regionValue.setText(local ? new java.util.Locale("", region).getDisplayCountry() : App.t(App.prefs.getString("region", "").equals("-") ? R.string.home_off : R.string.warp_dns_auto));
         regionValue.setTextColor(local ? GREEN : MUTED);
+        single(R.drawable.ic_movie);
+        TextView aioValue = new TextView(this);
+        secBox.addView(settingRow(R.drawable.ic_movie, "AIOMetadata", App.t(R.string.aio_help), aioValue, v -> Aio.edit(this, this::rebuild)));
+        aioValue.setText(Aio.host());
+        aioValue.setTextColor(Aio.own().isEmpty() ? MUTED : GREEN);
         section(App.t(R.string.home_connection), R.drawable.ic_shield);
         warpValue = new TextView(this);
         secBox.addView(settingRow(R.drawable.ic_shield_check, "WARP", App.t(R.string.home_warp_help), warpValue, v -> toggleWarp()));
+        // The WARP helper's way out: WARP itself, or Opera's browser proxies in a region (pref "route" = EU, AM or AS; empty = WARP)
+        TextView routeValue = new TextView(this);
+        secBox.addView(settingRow(R.drawable.ic_p_servers, App.t(R.string.home_route), App.t(R.string.home_route_help), routeValue, v -> routeDialog()));
+        routeValue.setText(routeNames()[java.util.Arrays.asList(ROUTES).indexOf(App.prefs.getString("route", ""))]);
+        routeValue.setTextColor(App.prefs.getString("route", "").isEmpty() ? MUTED : GREEN);
         TextView dnsValue = new TextView(this);
         String savedDns = App.prefs.getString("warpDns", "");
         secBox.addView(settingRow(R.drawable.ic_p_servers, App.t(R.string.warp_dns_title), App.t(R.string.warp_dns_help), dnsValue, v -> warpDnsDialog()));
@@ -1827,15 +2742,7 @@ public class Home extends Activity {
             confirm(App.t(R.string.home_clear_mylist_title), App.t(R.string.home_clear_mylist_msg, listed), App.t(R.string.home_clear), () -> { App.prefs.edit().remove("mylist").apply(); rebuild(); toast(App.t(R.string.home_mylist_cleared)); })));
 
         section("IPTV", R.drawable.ic_live);
-        if (Iptv.adultAvailable()) {
-            TextView adultValue = new TextView(this);
-            secBox.addView(settingRow(R.drawable.ic_p_lock, App.t(R.string.home_adult), App.t(R.string.home_adult_help), adultValue, v -> {
-                App.prefs.edit().putBoolean("adult", !Iptv.adultOn()).apply();
-                rebuild();
-            }));
-            adultValue.setText(App.t(Iptv.adultOn() ? R.string.home_on : R.string.home_off));
-            adultValue.setTextColor(Iptv.adultOn() ? GREEN : MUTED);
-        }
+        // Nothing about 18+ here: the tab is hidden, and only the guide says how to show it
         secBox.addView(settingRow(R.drawable.ic_add, App.t(R.string.home_add_playlist_title), App.t(R.string.home_add_playlist_help), null, v -> addPlaylistDialog()));
         for (String url : Iptv.mine()) {
             int n = Iptv.parse(Iptv.read(Iptv.mineFile(url)), false).size();
@@ -1850,12 +2757,18 @@ public class Home extends Activity {
         }));
         deadValue.setText(App.t(Iptv.hideDead() ? R.string.home_on : R.string.home_off));
         deadValue.setTextColor(Iptv.hideDead() ? GREEN : MUTED);
-        secBox.addView(settingRow(R.drawable.ic_refresh, App.t(R.string.home_check_channels), Iptv.sweeping ? App.t(R.string.home_checking_progress, Iptv.sweepDone, Iptv.sweepTotal) : App.t(R.string.home_offline_now, Iptv.deadCount()), null, v -> {
+        View check = settingRow(R.drawable.ic_refresh, App.t(R.string.home_check_channels), Iptv.sweeping ? App.t(R.string.home_checking_progress, Iptv.sweepDone, Iptv.sweepTotal) : "\u2026", null, v -> {
             if (Iptv.sweeping) { toast(App.t(R.string.home_already_checking)); return; }
             Iptv.health.clear();
             toast(App.t(R.string.home_checking_background));
             Iptv.sweep();
-        }));
+        });
+        secBox.addView(check);
+        if (!Iptv.sweeping) {   // the count parses every channel list the first time: off the main thread (5 s on a slow TV)
+            TextView help = check.findViewWithTag("help");
+            final int id = built;
+            App.io.execute(() -> { int dead = Iptv.deadCount(); runOnUiThread(() -> { if (id == built) help.setText(App.t(R.string.home_offline_now, dead)); }); });
+        }
         secBox.addView(settingRow(R.drawable.ic_download, App.t(R.string.home_refresh_iptv), App.t(R.string.home_refresh_iptv_help), null, v -> {
             toast(App.t(R.string.home_downloading_channels));
             App.io.execute(() -> {
@@ -1865,6 +2778,12 @@ public class Home extends Activity {
         }));
 
         section(App.t(R.string.home_player), R.drawable.ic_pb_play);
+        TextView nativeValue = new TextView(this);
+        String mode = WebActivity.playerMode();
+        secBox.addView(settingRow(R.drawable.ic_pb_play, App.t(R.string.home_native_player), App.t(R.string.home_native_player_help), nativeValue,
+            v -> WebActivity.pickPlayerMode(this, this::rebuild)));
+        nativeValue.setText(WebActivity.modeName(mode));
+        nativeValue.setTextColor("off".equals(mode) ? MUTED : GREEN);
         TextView subValue = new TextView(this);
         secBox.addView(settingRow(R.drawable.ic_p_subs, App.t(R.string.home_subtitles), App.t(R.string.home_subtitles_help), subValue, v ->
             Subs.panel(this, false, () -> subValue.setText(Subs.sizeLabel() + " \u00B7 " + Subs.offsetLabel()), this::rebuild)));
@@ -1897,17 +2816,21 @@ public class Home extends Activity {
         voiceValue.setText(PlayerActivity.dialogLevel() == 0 ? App.t(R.string.home_off) : String.valueOf(PlayerActivity.dialogLevel()));
         voiceValue.setTextColor(PlayerActivity.dialogLevel() == 0 ? MUTED : GREEN);
         TextView autoSub = new TextView(this);
-        secBox.addView(settingRow(R.drawable.ic_p_language, App.t(R.string.home_auto_subs), App.t(R.string.home_auto_subs_help, Subs.language(Subs.preferred())), autoSub, v -> {
-            App.prefs.edit().putBoolean("subAuto", !Subs.auto()).apply();
-            rebuild();
-        }));
-        autoSub.setText(App.t(Subs.auto() ? R.string.home_on : R.string.home_off));
+        secBox.addView(settingRow(R.drawable.ic_p_language, App.t(R.string.home_auto_subs), App.t(R.string.home_auto_subs_help, Subs.language(Subs.preferred())), autoSub, v -> subLanguageDialog()));
+        autoSub.setText(Subs.auto() ? Subs.language(Subs.preferred()) : App.t(R.string.home_off));
         autoSub.setTextColor(Subs.auto() ? GREEN : MUTED);
         TextView addonValue = new TextView(this);
         secBox.addView(settingRow(R.drawable.ic_p_subs, App.t(R.string.subs_addon), App.t(R.string.subs_addon_help), addonValue, v ->
             Subs.editAddonUrl(this, u -> { App.prefs.edit().putString("subAddonUrl", u).apply(); rebuild(); })));
         addonValue.setText(Subs.addonLabel());
         addonValue.setTextColor(Subs.addonUrl().isEmpty() ? MUTED : GREEN);
+        String[][] keys = {{"subdlKey", App.t(R.string.subs_subdl), App.t(R.string.subs_subdl_help)}, {"subsourceKey", App.t(R.string.subs_subsource), App.t(R.string.subs_subsource_help)}};
+        for (String[] k : keys) {
+            TextView keyValue = new TextView(this);
+            secBox.addView(settingRow(R.drawable.ic_p_subs, k[1], k[2], keyValue, v -> Subs.editKey(this, k[1], k[0], this::rebuild)));
+            keyValue.setText(App.t(Subs.key(k[0]).isEmpty() ? R.string.home_off : R.string.subs_key_added));
+            keyValue.setTextColor(Subs.key(k[0]).isEmpty() ? MUTED : GREEN);
+        }
         TextView autoSkip = new TextView(this);
         boolean skipOn = App.prefs.getBoolean("autoSkip", false);
         secBox.addView(settingRow(R.drawable.ic_p_next, App.t(R.string.home_auto_skip), App.t(R.string.home_auto_skip_help), autoSkip, v -> {
@@ -1974,6 +2897,7 @@ public class Home extends Activity {
         secBox.addView(settingRow(R.drawable.ic_refresh, App.t(R.string.home_check_updates), App.t(R.string.home_check_updates_help, Update.installed()), updValue, v -> checkUpdate(updValue)));
         updValue.setText(newer.isEmpty() ? App.t(R.string.home_up_to_date) : App.t(R.string.home_version_available, newer));
         updValue.setTextColor(newer.isEmpty() ? MUTED : GREEN);
+        if (Update.installing) Update.watch(updValue::setText);
         TextView autoValue = new TextView(this);
         secBox.addView(settingRow(R.drawable.ic_p_restart, App.t(R.string.home_check_at_start), App.t(R.string.home_check_at_start_help), autoValue, v -> {
             App.prefs.edit().putBoolean("updateCheck", !Update.auto()).apply();
@@ -1993,6 +2917,13 @@ public class Home extends Activity {
         boolean cats = App.prefs.getBoolean("cats", false);
         catsValue.setText(App.t(cats ? R.string.home_loading_cats : R.string.home_loading_spinner));
         catsValue.setTextColor(cats ? GREEN : MUTED);
+        TextView lightValue = new TextView(this);
+        secBox.addView(settingRow(R.drawable.ic_language, App.t(R.string.home_light_pages), App.t(R.string.home_light_pages_help), lightValue, v -> {
+            App.prefs.edit().putBoolean("lightPages", !WebActivity.light()).apply();
+            rebuild();
+        }));
+        lightValue.setText(App.t(WebActivity.light() ? R.string.home_on : R.string.home_off));
+        lightValue.setTextColor(WebActivity.light() ? GREEN : MUTED);
         secBox.addView(settingRow(R.drawable.ic_refresh, App.t(R.string.sources_refresh), App.t(R.string.sources_refresh_help), null, v -> {
             toast(App.t(R.string.sources_checking));
             App.io.execute(() -> {
@@ -2009,9 +2940,9 @@ public class Home extends Activity {
         why.setPadding(u(52, 50), 0, dp(14), dp(8));
         why.setVisibility(secOpen ? View.VISIBLE : View.GONE);
         secBox.addView(why);
-        secBox.addView(settingRow(R.drawable.ic_heart, "Buy Me a Coffee", "buymeacoffee.com/rohit267", null, v -> openLink("https://buymeacoffee.com/rohit267")));
-        secBox.addView(settingRow(R.drawable.ic_heart, "PayPal", "paypal.me/champdev", null, v -> openLink("https://paypal.me/champdev")));
+        secBox.addView(settingRow(R.drawable.ic_heart, "Ko-fi", "ko-fi.com/champdev", null, v -> openLink("https://ko-fi.com/champdev")));
 
+        tapOnce = () -> tapped(false);
         section(App.t(R.string.home_about), R.drawable.ic_info, true);
         secBox.addView(settingRow(R.drawable.ic_language, App.t(R.string.home_about_site), "anantplay.github.io/android", null, v -> openLink("https://anantplay.github.io/android/")));
         secBox.addView(settingRow(R.drawable.ic_code, App.t(R.string.home_about_source), "github.com/AnantPlay/android", null, v -> openLink("https://github.com/AnantPlay/android")));
@@ -2019,6 +2950,8 @@ public class Home extends Activity {
         TextView about = text(App.t(App.tv ? R.string.home_about_tv : R.string.home_about_phone, ver), sp(12, 11), MUTED, false);
         about.setPadding(u(52, 50), dp(6), dp(14), dp(12));
         about.setVisibility(secOpen ? View.VISIBLE : View.GONE);
+        focusable(about, dp(8));   // 10 taps here turn the permanent 18+ switch on or off, like Android's developer options
+        about.setOnClickListener(v -> tapped(false));
         secBox.addView(about);
         secOpen = true;
         updateChips();
@@ -2044,6 +2977,20 @@ public class Home extends Activity {
     void audioPanel() {
         PlayerActivity.audioPanel(this, PlayerActivity::boostDb, v -> App.prefs.edit().putInt("boost", v).apply(),
             PlayerActivity::dialogLevel, v -> App.prefs.edit().putInt("dialogLevel", v).apply(), this::rebuild);
+    }
+
+    static final String[] ROUTES = {"", "EU", "AM", "AS"};
+
+    static String[] routeNames() {
+        return new String[]{"WARP", App.t(R.string.home_route_europe), App.t(R.string.home_route_americas), App.t(R.string.home_route_asia)};
+    }
+
+    void routeDialog() {
+        new AlertDialog.Builder(this).setTitle(App.t(R.string.home_route)).setItems(routeNames(), (d, i) -> {
+            App.prefs.edit().putString("route", ROUTES[i]).apply();
+            if (App.prefs.getBoolean("warp", true)) { Warp.stop(); Warp.start(); }
+            rebuild();
+        }).show();
     }
 
     /** Whose movies and series lead Home: found by itself, picked from the countries we have lists for, or off. */
@@ -2076,6 +3023,21 @@ public class Home extends Activity {
     static String audioLanguageName(String code) {
         return code.isEmpty() ? App.t(R.string.home_auto_value, new java.util.Locale(java.util.Locale.getDefault().getLanguage()).getDisplayLanguage())
             : code.equals(PlayerActivity.ORIGINAL) ? App.t(R.string.home_audio_original) : new java.util.Locale(code).getDisplayLanguage();
+    }
+
+    /** Auto subtitles: off, or the language every video starts with (the same one a pick in the player's Subtitles list remembers). */
+    void subLanguageDialog() {
+        List<String> codes = Subs.languages();
+        String now = Subs.auto() ? Subs.osCode(Subs.preferred()) : null;
+        String[] names = new String[codes.size() + 1];
+        names[0] = App.t(R.string.home_off) + (now == null ? "  \u2713" : "");
+        for (int i = 0; i < codes.size(); i++) names[i + 1] = Subs.language(codes.get(i)) + (codes.get(i).equals(now) ? "  \u2713" : "");
+        new AlertDialog.Builder(this).setTitle(App.t(R.string.home_auto_subs)).setItems(names, (d, i) -> {
+            android.content.SharedPreferences.Editor e = App.prefs.edit().putBoolean("subAuto", i > 0);
+            if (i > 0) e.putString("subLang", codes.get(i - 1));
+            e.apply();
+            rebuild();
+        }).show();
     }
 
     /** The audio language every video starts in when it has it (the same choice the player's Audio button remembers). */
@@ -2279,7 +3241,15 @@ public class Home extends Activity {
         row.addView(ic, il);
         row.addView(text(title, sp(15, 14), TEXT, true), new LinearLayout.LayoutParams(0, -2, 1));
         secBox.addView(row);
-        if (fixed) return;
+        if (fixed) {
+            if (tapOnce != null) {   // a fixed heading that counts taps (About, developer-options style)
+                Runnable tap = tapOnce;
+                tapOnce = null;
+                focusable(row, dp(12));
+                row.setOnClickListener(v -> tap.run());
+            }
+            return;
+        }
         row.addView(text(secOpen ? "\u2212" : "+", sp(20, 19), MUTED, false));
         row.setBackground(rounded(0, dp(14)));
         focusable(row, dp(14));
@@ -2335,6 +3305,7 @@ public class Home extends Activity {
         left.addView(text(title, sp(14, 14), TEXT, true));
         TextView h = text(help, sp(11, 11), MUTED, false);
         h.setPadding(0, dp(1), 0, 0);
+        h.setTag("help");   // a row whose help is filled in later finds it by this
         h.setMaxLines(2);   // compact: a long help is cut after two lines
         h.setEllipsize(TextUtils.TruncateAt.END);
         left.addView(h);
@@ -2378,21 +3349,14 @@ public class Home extends Activity {
         letter.setGravity(Gravity.CENTER);
         art.addView(letter, new FrameLayout.LayoutParams(-1, -1));
         if (!t.poster.isEmpty()) loadImage(img, t.poster, letter, dp(w));
-        if (kindBadges()) {
-            TextView kind = text(App.t(t.anime ? R.string.home_tab_anime : t.series() ? R.string.home_kind_series : R.string.home_kind_movie), sp(11, 10), Color.WHITE, true);
-            kind.setPadding(u(8, 6), u(3, 2), u(8, 6), u(3, 2));
-            kind.setBackground(rounded(0xCC0E0C13, dp(6)));
-            FrameLayout.LayoutParams kp = new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.START);
-            kp.setMargins(u(7, 5), u(7, 5), 0, 0);
-            art.addView(kind, kp);
-        }
+        if (kindBadges()) cornerBadge(art, App.t(t.anime ? R.string.home_tab_anime : t.series() ? R.string.home_kind_series : R.string.home_kind_movie), Gravity.START, w);
         art.setBackground(rounded(colorFor(t.name), dp(10)));
         art.setClipToOutline(true);
         art.setContentDescription(t.name);
         art.setTag("t" + t.id);
         focusable(art, dp(10));
         art.setOnClickListener(v -> openTitle(t));
-        art.setOnLongClickListener(v -> {
+        onHold(art, v -> {
             toast(App.t(Catalog.toggleMine(t) ? R.string.home_added_mylist : R.string.home_removed_mylist));
             if (tab == 0 && tabs()) build();
             return true;
@@ -2404,10 +3368,43 @@ public class Home extends Activity {
         name.setPadding(dp(2), u(8, 6), dp(2), 0);
         card.addView(name);
         // always there, also empty, so every card in a row is the same height
-        card.addView(text((t.year.isEmpty() ? "" : t.year) + (t.rating.isEmpty() ? "" : (t.year.isEmpty() ? "" : "    ") + "\u2605 " + t.rating), sp(11, 10), MUTED, false));
-        ((TextView) card.getChildAt(2)).setPadding(dp(2), dp(1), dp(2), 0);
+        TextView info = text(infoLine(t), sp(11, 10), MUTED, false);
+        info.setSingleLine();
+        info.setEllipsize(TextUtils.TruncateAt.END);
+        info.setPadding(dp(2), dp(1), dp(2), 0);
+        card.addView(info);
+        if (t.age.isEmpty() && Aio.on() && t.id.startsWith("tt")) {   // not the setup's list (or no age rating in it): the title's page there (asked when the card comes near the screen)
+            Runnable ask = () -> Aio.details(t, () -> info.setText(infoLine(t)));
+            if (!lazyImages()) ask.run();
+            else {
+                lazy.add(new Object[]{img, ask});
+                if (lazy.size() == 1) img.post(this::checkLazy);
+            }
+        }
         if (firstCard == null) firstCard = art;
         return card;
+    }
+
+    /** Under a poster: year, IMDb stars and (AIOMetadata) the age rating for the viewer's country, those it has. */
+    static String infoLine(Catalog.Title t) {
+        List<String> parts = new ArrayList<>();
+        if (!t.year.isEmpty()) parts.add(t.year);
+        if (!t.rating.isEmpty()) parts.add("\u2605 " + t.rating);
+        if (!t.age.isEmpty()) parts.add(t.age);
+        return String.join("    ", parts);
+    }
+
+    /** A small dark label in a top corner of a poster (`side` = Gravity.START or END), at most half its width. */
+    void cornerBadge(FrameLayout art, String label, int side, int w) {
+        TextView b = text(label, sp(11, 10), Color.WHITE, true);
+        b.setPadding(u(8, 6), u(3, 2), u(8, 6), u(3, 2));
+        b.setBackground(rounded(0xCC0E0C13, dp(6)));
+        b.setSingleLine();
+        b.setEllipsize(TextUtils.TruncateAt.END);
+        b.setMaxWidth(dp(w / 2));
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | side);
+        lp.setMargins(u(7, 5), u(7, 5), u(7, 5), 0);
+        art.addView(b, lp);
     }
 
     /** Refreshes the WARP and ad block state shown on the Home chips and in Settings (whichever is on screen). */
@@ -2518,7 +3515,7 @@ public class Home extends Activity {
 
         /** Site cards: 4 across on a TV, 2 on a phone. */
         Grid(LinearLayout into) {
-            this(into, App.tv ? 5 : 2);
+            this(into, across(5, 2, 230));
             cardW = cell;
         }
 
@@ -2563,6 +3560,17 @@ public class Home extends Activity {
         }
     }
 
+    /** Continue watching, newest first: all that is kept (Home shows 10, its More the rest). `live`: the matches on now. */
+    static List<History.Entry> watching(List<Events.Event> live) {
+        // Matches and channels are not Continue watching (entries kept from before they were left out): a live site, or one a match links to
+        java.util.Set<String> matchHosts = new java.util.HashSet<>();
+        for (Events.Event e : live) for (String[] l : e.links) matchHosts.add(Sites.hostOf(l[1]));
+        List<History.Entry> history = History.list();
+        // a host a match links to counts only when it is no general streaming site (its films stay)
+        history.removeIf(e -> e.siteUrl != null && (Sites.live(e.siteUrl) || Sites.adultSite(e.siteUrl) || matchHosts.contains(Sites.hostOf(e.siteUrl)) && !Sites.general(e.siteUrl)));   // 18+ sites: never on Home
+        return history;
+    }
+
     View historyCard(History.Entry e) {
         FrameLayout card = new FrameLayout(this);
         card.setLayoutParams(cardParams(App.tv ? 168 : 190, App.tv ? 94 : 108));
@@ -2586,7 +3594,13 @@ public class Home extends Activity {
         info.addView(title);
         long now = System.currentTimeMillis();   // under a minute reads "1 minute ago", not "0 minutes ago"
         String ago = DateUtils.getRelativeTimeSpanString(Math.min(e.time, now - 60000), now, DateUtils.MINUTE_IN_MILLIS).toString();
-        info.addView(text((e.episode.isEmpty() ? "" : e.episode + "  ·  ") + e.site + "  ·  " + ago, 12, 0xFFD8D0E2, false));
+        long left = e.pos > 0 && e.dur > e.pos ? Math.max(1, (e.dur - e.pos + 30000) / 60000) : 0;   // minutes; else when it was opened
+        String when = left == 0 ? ago : left < 60 ? App.t(R.string.home_min_left, (int) left) : App.t(R.string.home_hour_min_left, (int) (left / 60), (int) (left % 60));
+        TextView about = text((e.episode.isEmpty() ? "" : e.episode + "  ·  ") + e.site + "  ·  " + when, 12, 0xFFD8D0E2, false);
+        about.setSingleLine();
+        about.setEllipsize(TextUtils.TruncateAt.MIDDLE);   // still too long at the smallest: the time left stays
+        for (int size = 11; size >= 9 && about.getPaint().measureText(about.getText().toString()) > dp(App.tv ? 168 : 190) - 2 * u(12, 9); size--) about.setTextSize(size);
+        info.addView(about);
         card.addView(info, new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM));
         if (e.pos > 0 && e.dur > 0) {   // how much is watched: the player carries on from there
             info.setPadding(u(12, 9), 0, u(12, 9), u(18, 14));
@@ -2607,9 +3621,9 @@ public class Home extends Activity {
         card.setClipToOutline(true);
         card.setTag("h" + e.url);
         focusable(card, dp(12));
-        // Resume: the episode's own page, with the backdrop up while the app presses play and hands over to the player
-        card.setOnClickListener(v -> startActivity(WebActivity.open(this, e.site, e.siteUrl, e.url).putExtra("play", true).putExtra("name", e.title)));
-        card.setOnLongClickListener(v -> {
+        // The title's page: Resume where it was left, Restart, or another site. A card never matched to the catalog: its page, as before
+        card.setOnClickListener(v -> catalogTitle(e, true));
+        onHold(card, v -> {
             new AlertDialog.Builder(this).setTitle(e.title)
                 .setItems(new String[]{App.t(R.string.home_open_site_home, e.site), App.t(R.string.home_remove_continue)}, (d, i) -> {
                     if (i == 0) startActivity(WebActivity.open(this, e.site, e.siteUrl, e.siteUrl));
@@ -2620,6 +3634,38 @@ public class Home extends Activity {
         if (firstCard == null) firstCard = card;
         return card;
     }
+
+    /**
+     * Finds a Continue watching card's title in the catalog (an older card has only its name: the first title of that exact name)
+     * and keeps it on the card. `open`: then opens the title's page, or the card's own page when the catalog has no such title.
+     */
+    void catalogTitle(History.Entry e, boolean open) {
+        Runnable page = () -> startActivity(WebActivity.open(this, e.site, e.siteUrl, e.url).putExtra("play", true).putExtra("name", e.title));
+        if (!e.id.isEmpty()) { if (open) openCard(e); return; }
+        App.io.execute(() -> {
+            Catalog.Title found = null;
+            List<Catalog.Title> l = Catalog.list(e.episode != null && !e.episode.isEmpty() ? "series" : "movie", "search=" + Uri.encode(e.title));
+            for (int i = 0; l != null && i < l.size() && found == null; i++) if (History.same(l.get(i).name).equals(History.same(e.title))) found = l.get(i);
+            Catalog.Title f = found;
+            runOnUiThread(() -> {
+                if (f != null) History.link(e, f.id, f.type, f.tmdb, f.anime);   // on the main thread, like every other history write
+                if (!open || isFinishing()) return;
+                if (f == null) { page.run(); return; }
+                e.id = f.id;
+                e.type = f.type;
+                e.tmdb = f.tmdb;
+                e.anime = f.anime;
+                openCard(e);
+            });
+        });
+    }
+
+    void openCard(History.Entry e) {
+        startActivity(new Intent(this, TitleActivity.class).putExtra("id", e.id).putExtra("type", e.type.isEmpty() ? "movie" : e.type).putExtra("name", e.title)
+            .putExtra("poster", "").putExtra("tmdb", e.tmdb).putExtra("anime", e.anime));   // the card's picture is often a wide one: the page fetches the poster
+    }
+
+    static final java.util.Set<String> looked = new java.util.HashSet<>();   // cards already looked up this run (found or not)
 
     View siteCard(Sites.Site s, boolean markFavorite) {
         LinearLayout card = new LinearLayout(this);
@@ -2640,18 +3686,24 @@ public class Home extends Activity {
         tile.addView(icon, new FrameLayout.LayoutParams(-1, -1));
         loadImage(icon, "https://www.google.com/s2/favicons?domain=" + host + "&sz=64", letter);
         top.addView(tile, new LinearLayout.LayoutParams(u(26, 22), u(26, 22)));
-        TextView name = text(s.name, sp(17, 15), TEXT, true);
+        String domain = Sites.hostOf(s.url);   // the full address (7movies.mn), not the list's name: mirrors and moves tell apart
+        TextView name = text(domain, sp(17, 15), TEXT, true);
+        android.text.SpannableStringBuilder label = new android.text.SpannableStringBuilder();
         if (markFavorite && Sites.isFavorite(s.url)) {
-            android.text.SpannableString star = new android.text.SpannableString("\u2665  " + s.name);
-            star.setSpan(new android.text.style.ForegroundColorSpan(ACCENT), 0, 1, 0);
-            name.setText(star);
+            label.append("\u2665  ");
+            label.setSpan(new android.text.style.ForegroundColorSpan(ACCENT), 0, 1, 0);
         }
-        name.setSingleLine();
+        label.append(domain);
+        if (!s.mirrors.isEmpty()) label.append(" *");   // the site has mirrors (its list's "2", "3" links): held OK lists them
+        name.setText(label);
+        name.setMaxLines(1);   // not setSingleLine: a single-line TextView scrolls sideways and never shrinks its text
         name.setEllipsize(TextUtils.TruncateAt.END);
         name.setPadding(u(10, 8), 0, 0, 0);
-        top.addView(name);
+        // a long address shrinks to fit (down to 11sp) before it is cut, so its ending shows
+        name.setAutoSizeTextTypeUniformWithConfiguration(11, (int) sp(17, 15), 1, android.util.TypedValue.COMPLEX_UNIT_SP);
+        top.addView(name, new LinearLayout.LayoutParams(0, -2, 1));
         card.addView(top);
-        TextView tags = text(s.tags.isEmpty() ? host : s.tags, sp(12, 11), MUTED, false);
+        TextView tags = text(!s.tags.isEmpty() ? s.tags : s.name.equalsIgnoreCase(domain) ? "" : s.name, sp(12, 11), MUTED, false);
         tags.setSingleLine();
         tags.setEllipsize(TextUtils.TruncateAt.END);
         tags.setPadding(0, u(6, 2), 0, 0);
@@ -2665,21 +3717,31 @@ public class Home extends Activity {
         card.setTag("s" + s.url);
         card.setOnClickListener(v -> openSite(s));
         // Hold OK (or press Menu) for: favorite, mirrors, remove
-        card.setOnLongClickListener(v -> {
+        onHold(card, v -> {
             List<String> items = new ArrayList<>();
             List<Runnable> actions = new ArrayList<>();
             items.add(App.t(Sites.isFavorite(s.url) ? R.string.home_remove_favorite : R.string.home_add_favorite));
             actions.add(() -> { Sites.toggleFavorite(s); build(); });
             for (String m : s.mirrors) {
                 items.add(App.t(R.string.home_open_mirror, Uri.parse(m).getHost()));
-                actions.add(() -> startActivity(WebActivity.open(this, s.name, m, m)));
+                actions.add(() -> openMirror(s, m));
             }
+            if (Sites.isAdultCustom(s.url)) { items.add(App.t(R.string.home_remove)); actions.add(() -> { Sites.removeAdultCustom(s.url); build(); }); }
+            siteMenu(s, items, actions);
             new AlertDialog.Builder(this).setTitle(s.name)
                 .setItems(items.toArray(new String[0]), (d, i) -> actions.get(i).run()).show();
             return true;
         });
         if (firstCard == null) firstCard = card;
         return card;
+    }
+
+    /** More entries for a site's hold menu (the title page adds Move). */
+    void siteMenu(Sites.Site s, List<String> items, List<Runnable> actions) { }
+
+    /** A mirror from a site's menu (the "2", "3" links of its list): its front page here; a title's page opens the title there. */
+    void openMirror(Sites.Site s, String mirror) {
+        startActivity(WebActivity.open(this, s.name, mirror, mirror));
     }
 
     /** What tapping a site card does; the title page overrides it to search for the title there. */
@@ -2696,7 +3758,7 @@ public class Home extends Activity {
         card.setGravity(Gravity.CENTER_VERTICAL);
         card.setLayoutParams(cardParams(cardW, cardH));
         card.setPadding(u(16, 10), u(10, 6), u(16, 10), u(10, 6));
-        TextView name = text(language, sp(17, 15), TEXT, true);
+        TextView name = text(App.t(R.string.home_language_sites, language), sp(17, 15), TEXT, true);
         name.setSingleLine();
         name.setEllipsize(TextUtils.TruncateAt.END);
         card.addView(name);
@@ -2720,9 +3782,10 @@ public class Home extends Activity {
     }
 
     View addCard() {
-        TextView card = text(App.t(R.string.home_add_site_card), sp(17, 15), TEXT, true);
+        TextView card = text("+", sp(28, 24), TEXT, true);
+        card.setContentDescription(App.t(R.string.home_add_site_card));
         card.setGravity(Gravity.CENTER);
-        card.setLayoutParams(cardParams(cardW, cardH));
+        card.setLayoutParams(cardParams(cardH, cardH));   // square, as tall as the site cards beside it
         card.setBackground(rounded(CARD_HI, dp(14)));
         focusable(card, dp(14));
         card.setOnClickListener(v -> addSiteDialog());
@@ -2780,10 +3843,40 @@ public class Home extends Activity {
         startActivity(new Intent(this, ChannelActivity.class).putExtra("add", true));
     }
 
+    /** The + button in Adult Sites: a site typed here stays in that section, at its front (hold a site to remove it). */
+    View addAdultSiteCard() {
+        TextView card = text("+", sp(24, 20), TEXT, true);
+        card.setContentDescription(App.t(R.string.home_add_site_card));
+        card.setGravity(Gravity.CENTER);
+        card.setLayoutParams(cardParams(cardH, cardH));   // square, as tall as the compact site cards beside it
+        card.setBackground(rounded(CARD_HI, dp(14)));
+        focusable(card, dp(14));
+        card.setOnClickListener(v -> {
+            EditText in = WebActivity.field(this, "https://example.com", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+            new AlertDialog.Builder(this).setTitle(App.t(R.string.home_add_site)).setView(WebActivity.box(this, in))
+                .setPositiveButton(App.t(R.string.home_add), (d, w) -> {
+                    if (in.getText().toString().trim().isEmpty()) return;
+                    Sites.addAdultCustom(in.getText().toString());
+                    build();
+                })
+                .setNegativeButton(android.R.string.cancel, null)
+                .show();
+        });
+        return card;
+    }
+
     LinearLayout.LayoutParams cardParams(int w, int h) {
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(w), h > 0 ? dp(h) : -2);   // h 0: as tall as its content
         lp.setMargins(0, 0, dp(gapDp), 0);
         return lp;
+    }
+
+    // A card's options: holding OK or a finger (long click), the Menu key (onKeyUp), and a mouse's right button. Android
+    // gives a right click to a view as a context click, never as a long click, so on a PC (and a tablet with a mouse) the
+    // options would not open without it.
+    static void onHold(View v, View.OnLongClickListener options) {
+        v.setOnLongClickListener(options);
+        v.setOnContextClickListener(options::onLongClick);
     }
 
     // Focus = a white ring and a lift; cards also grow a little (rows keep slack for it), wide rows only get the ring
@@ -2897,24 +3990,32 @@ public class Home extends Activity {
     /** Whether this screen loads pictures as they come near the screen (a recycling grid loads its own way). */
     boolean lazyImages() { return true; }
 
-    final List<Object[]> lazy = new ArrayList<>();   // {the picture's view, what starts its load}
+    final List<Object[]> lazy = new ArrayList<>();   // {the view (a card's picture, a row), what starts its load}
 
-    /** Starts the pictures whose views are on screen or within half a screen of it. Runs after every layout and scroll. */
+    /** Runs `load` once `near` is on screen or within half a screen of it: a row asks for its list only when you get close to it. */
+    void whenNear(View near, Runnable load) {
+        lazy.add(new Object[]{near, load});
+        near.post(this::checkLazy);
+    }
+
+    /** Starts the pictures (and rows) whose views are on screen or within half a screen of it. Runs after every layout and scroll. */
     void checkLazy() {
         if (lazy.isEmpty()) return;
         android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
         int[] at = new int[2];
+        List<Runnable> ready = new ArrayList<>();   // run after the walk: one may add a new check (the next batch of cards)
         for (java.util.Iterator<Object[]> it = lazy.iterator(); it.hasNext(); ) {
             Object[] o = it.next();
-            ImageView v = (ImageView) o[0];
-            if (!v.isAttachedToWindow()) { it.remove(); continue; }   // its card is gone (the page was rebuilt)
+            View v = (View) o[0];
+            if (!v.isAttachedToWindow()) { it.remove(); continue; }   // its card or row is gone (the page was rebuilt)
             if (v.getWidth() == 0 || !v.isShown()) continue;
             v.getLocationOnScreen(at);
             if (at[0] > dm.widthPixels * 3 / 2 || at[0] + v.getWidth() < -dm.widthPixels / 2
                 || at[1] > dm.heightPixels * 3 / 2 || at[1] + v.getHeight() < -dm.heightPixels / 2) continue;
             it.remove();
-            ((Runnable) o[1]).run();
+            ready.add((Runnable) o[1]);
         }
+        for (Runnable r : ready) r.run();
     }
 
     void startLoad(ImageView into, String url, View placeholder, int min, String key) {
@@ -2987,6 +4088,7 @@ public class Home extends Activity {
                 }
                 if (!tmp.renameTo(f)) return null;
             } else if (System.currentTimeMillis() - f.lastModified() > 24L * 3600 * 1000) f.setLastModified(System.currentTimeMillis());
+            if (App.lowRam()) min = min * 2 / 3;   // a box with little memory: pictures a third smaller each way, under half the memory
             BitmapFactory.Options o = new BitmapFactory.Options();
             o.inJustDecodeBounds = true;
             BitmapFactory.decodeFile(f.getPath(), o);

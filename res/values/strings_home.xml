@@ -6,6 +6,7 @@
     <string name="home_tab_sports">Sports</string>
     <string name="home_tab_anime">Anime</string>
     <string name="home_tab_iptv">IPTV</string>
+    <string name="home_tab_mature">18+</string>
     <string name="home_tab_settings">Settings</string>
     <string name="home_continue_watching">Continue watching</string>
     <string name="home_favorites_heart">"♥  Favorites"</string>
@@ -79,6 +80,11 @@
     <string name="home_later">Later</string>
     <string name="home_connection">Connection</string>
     <string name="home_warp_help">Cloudflare tunnel, only inside this app. Gets past ISP and DNS blocks.</string>
+    <string name="home_route">Route</string>
+    <string name="home_route_help">WARP: sites see your own country. Opera: sites see the region you pick.</string>
+    <string name="home_route_europe">Opera Europe</string>
+    <string name="home_route_americas">Opera Americas</string>
+    <string name="home_route_asia">Opera Asia</string>
     <string name="home_ad_block">Ad block</string>
     <string name="home_ad_block_help">Blocks ad domains, pop-ups and redirects on every site.</string>
     <string name="home_cast_title">Cast to this TV</string>
@@ -91,6 +97,8 @@
     <string name="home_address_bar_help_phone">Shows the page\'s address on top of sites. Tap it to type another address or a search.</string>
     <string name="home_on">On</string>
     <string name="home_off">Off</string>
+    <string name="home_player_auto">Auto</string>
+    <string name="home_player_manual">Manual</string>
     <string name="home_cursor_on_sites">Cursor on sites</string>
     <string name="home_cursor_help">Arrow keys move a round cursor. Hold OK 5 s on a site to switch.</string>
     <string name="home_cursor_look">Cursor look</string>
@@ -122,8 +130,23 @@
     <string name="home_clear_mylist_title">Clear My list?</string>
     <string name="home_clear_mylist_msg">Removes all %1$d titles you saved.</string>
     <string name="home_mylist_cleared">My list cleared</string>
-    <string name="home_adult">Adult channels</string>
-    <string name="home_adult_help">Shows the Mature category on the IPTV tab. Off by default.</string>
+    <string name="home_mature_holding">Keep holding… %1$d</string>
+    <string name="home_mature_taps_left">%1$d more taps</string>
+    <string name="home_mature_perm_on">18+ permanently on</string>
+    <string name="home_mature_perm_off">18+ permanently off</string>
+    <string name="home_mature_lock">Lock 18+</string>
+    <string name="home_mature_none">Nothing 18+ added yet. Press Sources (top right) and add the Mature row of your index.</string>
+    <string name="home_adult_iptv">Live channels</string>
+    <string name="home_adult_live_videos">Live and videos</string>
+    <string name="home_adult_others">More videos</string>
+    <string name="home_tab_series">Series</string>
+    <string name="home_adult_sites">Sites</string>
+    <string name="home_adult_videos">Videos</string>
+    <string name="home_mature_sites_none">Adult sites will appear here.</string>
+    <string name="home_native_player">AnantPlayer</string>
+    <string name="home_native_player_help">Auto: a video that starts on a site moves to AnantPlayer, and the app finds the title on the site and presses Play for you. Manual: Play is still pressed for you, but the site plays the video; the AnantPlayer button moves it over. Off: the site works on its own, as in a browser: no AnantPlayer button, nothing pressed for you.</string>
+    <string name="home_light_pages">Light pages</string>
+    <string name="home_light_pages_help">Sites open faster: animated GIFs are skipped, background and preview videos are not downloaded, motion effects end at once, and huge movie pictures come smaller. Turn it off if a site looks wrong.</string>
     <string name="home_none">None</string>
     <string name="home_add_playlist_help">Paste a playlist or a single stream link (.m3u8), or sign in with Xtream. Each playlist gets its own row on the IPTV tab.</string>
     <string name="home_playlist_channels_one">%1$d channel. Press to remove.</string>
@@ -241,8 +264,27 @@
     <string name="home_animation">Animation</string>
     <string name="home_kids">Kids</string>
     <string name="home_studios">Studios</string>
+    <string name="home_film_series">Film series</string>
     <string name="home_top_rated">Top rated</string>
+    <string name="home_classics">Classics</string>
+    <string name="home_language_sites">%1$s Sites</string>
+    <string name="home_studios_platforms">Studios &amp; platforms</string>
     <string name="home_documentaries">Documentaries</string>
     <string name="home_swipe_controls">Swipe for brightness and volume</string>
     <string name="home_swipe_controls_help">Swipe up or down on the left of the picture for brightness, on the right for volume</string>
+    <string name="subs_subdl">SubDL key</string>
+    <string name="subs_subdl_help">Your own free key from subdl.com (Account, API): SubDL\'s subtitles join the search. Empty = off.</string>
+    <string name="subs_subsource">Subsource key</string>
+    <string name="subs_subsource_help">Your own free key from subsource.net (Dashboard, API): Subsource\'s subtitles join the search. Empty = off.</string>
+    <string name="subs_key_added">Added</string>
+    <string name="home_live_now">Live now</string>
+    <string name="home_coming_up">Coming up</string>
+    <string name="home_live_badge">LIVE</string>
+    <string name="home_event_sites">%1$d sites</string>
+    <string name="home_sports_channels">Sports channels</string>
+    <string name="aio_help">Your own AIOMetadata link (from its Configure page): title pages get its pictures, logo, cast and age rating, and Home gets its catalogs. Empty: the app\'s own public setup.</string>
+    <string name="aio_bad">Could not use this link. Paste the manifest link AIOMetadata gave you after saving your setup.</string>
+    <string name="aio_default">Built-in</string>
+    <string name="home_min_left">%1$d min left</string>
+    <string name="home_hour_min_left">%1$d h %2$d min left</string>
 </resources>

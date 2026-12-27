@@ -75,6 +75,11 @@
     <string name="home_later">Nanti</string>
     <string name="home_connection">Koneksi</string>
     <string name="home_warp_help">Tunnel Cloudflare, hanya di dalam aplikasi ini. Menembus blokir ISP dan DNS.</string>
+    <string name="home_route">Rute</string>
+    <string name="home_route_help">WARP: situs melihat negara Anda sendiri. Opera: situs melihat wilayah yang Anda pilih.</string>
+    <string name="home_route_europe">Opera Eropa</string>
+    <string name="home_route_americas">Opera Amerika</string>
+    <string name="home_route_asia">Opera Asia</string>
     <string name="home_ad_block">Pemblokir iklan</string>
     <string name="home_ad_block_help">Memblokir domain iklan, pop-up, dan pengalihan di semua situs.</string>
     <string name="home_cast_title">Transmisikan ke TV ini</string>
@@ -87,6 +92,8 @@
     <string name="home_address_bar_help_phone">Menampilkan alamat halaman di atas situs. Ketuk untuk mengetik alamat lain atau pencarian.</string>
     <string name="home_on">Aktif</string>
     <string name="home_off">Nonaktif</string>
+    <string name="home_player_auto">Otomatis</string>
+    <string name="home_player_manual">Manual</string>
     <string name="home_cursor_on_sites">Kursor di situs</string>
     <string name="home_cursor_help">Tombol panah menggerakkan kursor bulat. Tahan OK 5 detik di situs untuk beralih.</string>
     <string name="home_cursor_look">Tampilan kursor</string>
@@ -118,8 +125,10 @@
     <string name="home_clear_mylist_title">Kosongkan Daftar saya?</string>
     <string name="home_clear_mylist_msg">Menghapus semua %1$d judul yang kamu simpan.</string>
     <string name="home_mylist_cleared">Daftar saya dikosongkan</string>
-    <string name="home_adult">Saluran dewasa</string>
-    <string name="home_adult_help">Menampilkan kategori Dewasa di tab IPTV. Nonaktif secara default.</string>
+    <string name="home_native_player">AnantPlayer</string>
+    <string name="home_native_player_help">Otomatis: video yang mulai di situs pindah ke AnantPlayer, dan aplikasi mencari judulnya di situs lalu menekan Putar untuk Anda. Manual: Putar tetap ditekan untuk Anda, tetapi situs yang memutar videonya; tombol AnantPlayer memindahkannya. Nonaktif: situs berjalan sendiri seperti di browser: tanpa tombol AnantPlayer, tidak ada yang ditekan untuk Anda.</string>
+    <string name="home_light_pages">Halaman ringan</string>
+    <string name="home_light_pages_help">Situs terbuka lebih cepat: GIF animasi dilewati, video latar dan pratinjau tidak diunduh, efek gerak langsung selesai, dan gambar film yang sangat besar dimuat lebih kecil. Matikan jika situs terlihat salah.</string>
     <string name="home_none">Tidak ada</string>
     <string name="home_add_playlist_help">Tempel playlist atau satu tautan stream (.m3u8), atau masuk dengan Xtream. Setiap playlist punya barisnya sendiri di tab IPTV.</string>
     <string name="home_playlist_channels_one">%1$d saluran. Tekan untuk menghapus.</string>
@@ -233,8 +242,27 @@
     <string name="home_animation">Animasi</string>
     <string name="home_kids">Anak-anak</string>
     <string name="home_studios">Studio</string>
+    <string name="home_film_series">Seri film</string>
     <string name="home_top_rated">Rating tertinggi</string>
+    <string name="home_classics">Klasik</string>
+    <string name="home_language_sites">Situs %1$s</string>
+    <string name="home_studios_platforms">Studio &amp; platform</string>
     <string name="home_documentaries">Dokumenter</string>
     <string name="home_swipe_controls">Geser untuk kecerahan dan volume</string>
     <string name="home_swipe_controls_help">Geser ke atas atau bawah di kiri gambar untuk kecerahan, di kanan untuk volume</string>
+    <string name="subs_subdl">Kunci SubDL</string>
+    <string name="subs_subdl_help">Kunci gratis milikmu dari subdl.com (Account, API): subtitle SubDL ikut dicari. Kosong = mati.</string>
+    <string name="subs_subsource">Kunci Subsource</string>
+    <string name="subs_subsource_help">Kunci gratis milikmu dari subsource.net (Dashboard, API): subtitle Subsource ikut dicari. Kosong = mati.</string>
+    <string name="subs_key_added">Ditambahkan</string>
+    <string name="home_live_now">Sedang tayang</string>
+    <string name="home_coming_up">Segera tayang</string>
+    <string name="home_live_badge">LIVE</string>
+    <string name="home_event_sites">%1$d situs</string>
+    <string name="home_sports_channels">Saluran olahraga</string>
+    <string name="aio_help">Tautan AIOMetadata milik Anda (dari halaman Configure-nya): halaman judul memakai gambar, logo, pemeran, dan rating usianya, dan Beranda menampilkan katalognya. Kosong: pengaturan publik bawaan aplikasi.</string>
+    <string name="aio_bad">Tautan ini tidak bisa dipakai. Tempel tautan manifest yang diberikan AIOMetadata setelah Anda menyimpan pengaturan.</string>
+    <string name="aio_default">Bawaan</string>
+    <string name="home_min_left">Sisa %1$d mnt</string>
+    <string name="home_hour_min_left">Sisa %1$d j %2$d mnt</string>
 </resources>

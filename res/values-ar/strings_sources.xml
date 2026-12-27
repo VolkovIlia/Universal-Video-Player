@@ -18,6 +18,7 @@
     <string name="sources_title_links">روابط العناوين</string>
     <string name="sources_type_sites">مواقع</string>
     <string name="sources_type_playlist">قنوات</string>
+    <string name="sources_lists">%1$d قوائم</string>
     <string name="sources_type_deeplinks">روابط العناوين</string>
     <string name="sources_add_index">إضافة فهرس عبر رابط</string>
     <string name="sources_add_index_help">قائمة مصادر يستضيفها شخص ما: ملف index.json أو ملف sources.txt أقدم</string>
@@ -33,4 +34,7 @@
     <string name="sources_notice_title">أصبح FMHYPlay الآن AnantPlay</string>
     <string name="sources_notice_msg">تأتي المواقع والقنوات الآن من مصادر تختارها في الإعدادات، المصادر. أُضيفت مصادرك لك.</string>
     <string name="sources_notice_open">فتح المصادر</string>
+    <string name="sources_type_events">أحداث</string>
+    <string name="sources_bad_link">هذا ليس عنوان ويب: يلزم اسم موقع مثل example.com</string>
+    <string name="sources_not_index">لا توجد قائمة مصادر في هذا الرابط (أو تعذّر فتحه). تحقّق من الرابط</string>
 </resources>

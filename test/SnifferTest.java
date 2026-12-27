@@ -1,4 +1,4 @@
-// javac -d /tmp/sniffer $(find test/stubs -name '*.java') src/me/champdev/weblock/Sniffer.java test/SnifferTest.java && java -cp /tmp/sniffer me.champdev.weblock.SnifferTest
+// J=~/Library/Android/sdk/platforms/android-34/android.jar; javac -cp $J -d /tmp/sniffer $(find test/stubs -name "*.java") src/me/champdev/weblock/Sniffer.java test/SnifferTest.java && java -cp /tmp/sniffer:$J me.champdev.weblock.SnifferTest
 package me.champdev.weblock;
 
 import android.os.Handler;
@@ -110,6 +110,67 @@ public class SnifferTest {
         sw.s.unswitch();
         Handler.drain();
         check("a switch that did not happen hands it over", sw.found, 2);
+
+        // issue #39: S1E1 went to the player; back on the page S3E5 is picked from the same server folder: the button plays S3E5
+        Rig e39 = new Rig().play("https://site.example/tv/1", "https://cdn.a/hls/s1e1.m3u8");
+        e39.s.handedOff(e39.s.best());
+        e39.play("https://site.example/tv/1", "https://cdn.a/hls/s3e5.m3u8");
+        check("after a hand-off the stream started since is the one", e39.s.lastSeen().url, "https://cdn.a/hls/s3e5.m3u8");
+        Rig same = new Rig().play("https://site.example/tv/1", "https://cdn.a/hls/s1e1.m3u8");
+        same.s.handedOff(same.s.best());
+        check("nothing new since: still the stream handed over", same.s.lastSeen().url, "https://cdn.a/hls/s1e1.m3u8");
+
+        // A decoy playlist (one clip repeated for an hour, served to grabbers) is never handed over; real ones are
+        String seg = "#EXTINF:10.0,\nhttps://site.example/decoy/clip.m2ts\n#EXT-X-DISCONTINUITY\n";
+        check("one address repeated is a decoy", Sniffer.decoy("#EXTM3U\n#EXT-X-TARGETDURATION:10\n" + seg + seg + seg + seg), true);
+        check("a normal playlist is not", Sniffer.decoy("#EXTM3U\n#EXTINF:6,\nseg1.ts\n#EXTINF:6,\nseg2.ts\n#EXTINF:6,\nseg3.ts\n"), false);
+        check("one file cut by byte ranges is not", Sniffer.decoy("#EXTM3U\n#EXTINF:6,\n#EXT-X-BYTERANGE:100@0\nall.ts\n#EXTINF:6,\n#EXT-X-BYTERANGE:100@100\nall.ts\n#EXTINF:6,\n#EXT-X-BYTERANGE:100@200\nall.ts\n"), false);
+        check("a master playlist is not", Sniffer.decoy("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\n720.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=2\n720.m3u8\n"), false);
+
+        // A whole film sent as a picture (".png", but the page's video player asks for it in byte ranges) is probed like an .mp4
+        check("a video-player range request for a .png", Sniffer.maybeMovie("https://cdn.x/m/abc.png", java.util.Collections.singletonMap("Range", "bytes=0-")), true);
+        check("a picture on the page is not", Sniffer.maybeMovie("https://cdn.x/m/abc.png", java.util.Collections.singletonMap("Accept", "image/avif,image/webp,*/*")), false);
+        check("an .mp4 always is", Sniffer.maybeMovie("https://cdn.x/v/film.mp4", null), true);
+
+        // A stream in pieces: the page changes language and asks only for that language's sound, the whole stream is handed over
+        String M = "https://cdn.g/v/main/master.m3u8", HI = "https://cdn.g/v/main/audio/hi/index.m3u8", EN = "https://cdn.g/v/main/audio/en/index.m3u8", V720 = "https://cdn.h/720/index.m3u8";
+        String pieces = "#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"a\",LANGUAGE=\"hi\",NAME=\"Hindi\",URI=\"audio/hi/index.m3u8\"\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"a\",LANGUAGE=\"en\",NAME=\"English, 5.1\",DEFAULT=YES,URI=\"audio/en/index.m3u8\"\n"
+            + "#EXT-X-STREAM-INF:BANDWIDTH=1,AUDIO=\"a\"\n" + V720 + "\n";
+        Rig pc = new Rig();
+        pc.s.page(SITE1);
+        pc.s.learn(M, M, pieces, null);
+        for (String u : new String[]{M, V720, EN}) pc.s.request(u, null);
+        Handler.drain();
+        check("pieces: the whole stream is offered once", pc.found + " " + pc.s.best().url, "1 " + M);
+        check("pieces: the page's first language is not a pick", pc.s.best().audio, "");
+        check("pieces: a language is found by the page's name for it", Sniffer.trackFor(pc.s.best(), "hindi"), "hi");
+        check("pieces: and not when the stream lacks it", Sniffer.trackFor(pc.s.best(), "Original") == null, true);
+        pc.s.switching();
+        for (String u : new String[]{V720, EN}) pc.s.request(u, null);
+        Handler.drain();
+        check("pieces: the old stream's own requests are still ignored", pc.found, 1);
+        pc.s.request(HI, null);
+        Handler.drain();
+        check("pieces: a new language gives the whole stream, in it", pc.found + " " + pc.s.best().url + " " + pc.s.best().audio, "2 " + M + " hi");
+        pc.s.handedOff(pc.s.best());
+        pc.s.request(V720, null);
+        Handler.drain();
+        check("pieces: on another host, still the stream handed over", pc.found, 2);
+        pc.s.fresh();
+        pc.s.request(V720, null);
+        Handler.drain();
+        check("pieces: a quality picked on the page gives the whole stream too", pc.s.best().url, M);
+        Rig late = new Rig().play(SITE1, V720);
+        late.s.learn(M, M, pieces, null);
+        late.s.request(M, null);
+        Handler.drain();
+        check("pieces: one seen before its master makes way for it", late.s.best().url, M);
+
+        java.util.Map<String, String> from = java.util.Collections.singletonMap("Referer", "https://site.example/watch");
+        check("headers: a stream elsewhere", Sniffer.asPage("https://cdn.a/x.m3u8", from).get("Sec-Fetch-Site"), "cross-site");
+        check("headers: on the site's own subdomain", Sniffer.asPage("https://cdn.site.example/x.m3u8", from).get("Sec-Fetch-Site"), "same-site");
+        check("headers: on the page's own host", Sniffer.asPage("https://site.example/x.m3u8", from).get("Sec-Fetch-Site"), "same-origin");
+        check("headers: nothing made up without a page", Sniffer.asPage("https://cdn.a/x.m3u8", null).isEmpty(), true);
 
         System.out.println(fails == 0 ? "all passed" : fails + " failed");
         if (fails > 0) System.exit(1);
