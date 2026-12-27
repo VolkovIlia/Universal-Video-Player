@@ -14,7 +14,7 @@ public final class ChannelDetailTest {
     }
 
     public static void main(String[] args) {
-        String entry = "https://site.test/", page = entry + "watch/a";
+        String entry = "https://site.test/", page = entry + "watch/a?from=tag";
         JSONObject document = new JSONObject().put("pageUrl", page).put("title", "Main title")
             .put("description", "Text only")
             .put("links", new JSONArray()
@@ -26,7 +26,9 @@ public final class ChannelDetailTest {
                 .put(link("ACTOR", "Credentials", "https://a@site.test/actor/1"))
                 .put(link("CATALOG", "No invented section URL", null)))
             .put("related", new JSONArray().put(video("This one", page))
+                .put(video("Same page without query", entry + "watch/a"))
                 .put(video("Other", entry + "watch/b")).put(video("Duplicate", entry + "watch/b"))
+                .put(video("Another query", entry + "watch/b?view=2"))
                 .put(video("Ad", "https://outside.test/watch/c")))
             .put("relatedMore", true);
         ChannelDetail result = ChannelDetail.parse(document.toString(), entry, page);
@@ -44,8 +46,9 @@ public final class ChannelDetailTest {
             SiteVideoContext.metadataAction(searchable, searchable.links.get(1)) == SiteVideoContext.Action.SEARCH);
         check("a real href still wins when site search is available",
             SiteVideoContext.metadataAction(searchable, searchable.links.get(3)) == SiteVideoContext.Action.BROWSE);
-        check("related skips itself, external and duplicates", result.related.size() == 1 &&
-            result.related.get(0).pageUrl.equals(entry + "watch/b") && result.relatedMore);
+        check("related skips itself, its query-less form, external and duplicates", result.related.size() == 2 &&
+            result.related.get(0).pageUrl.equals(entry + "watch/b") &&
+            result.related.get(1).pageUrl.equals(entry + "watch/b?view=2") && result.relatedMore);
         check("snapshot belongs to this video", ChannelDetail.parse(document.toString(), entry, entry + "watch/c") == null);
         check("invalid document is not a successful no-related result", ChannelDetail.parse("{}", entry, page) == null);
         System.out.println("channel detail expectations pass");

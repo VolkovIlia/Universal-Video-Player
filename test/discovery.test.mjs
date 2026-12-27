@@ -267,10 +267,10 @@ check('search submits actual field', executed.submitted, 'night');
 
 const fixture = name => fs.readFileSync(`test/fixtures/channel/${name}.html`, 'utf8');
 const siteFixtures = [
-    ['viewkey', 'CATALOG:/collections/winter|VIDEO:/view_video.php?viewkey=alpha|VIDEO:/view_video.php?viewkey=beta',
+    ['viewkey', 'CATALOG:/collections/winter|CATALOG:/pornstar/sample|VIDEO:/view_video.php?viewkey=alpha|VIDEO:/view_video.php?viewkey=beta',
         '/categories/documentary', '/tags/night', ''],
     ['video-index', 'CATALOG:/videos/rivers|VIDEO:/video/stream', '/genres/history', '/tags/river', 'hd'],
-    ['modal', 'CATALOG:/album/woods|VIDEO:/watch/fern|VIDEO:/watch/water', '/category/nature', '/topic/green', '/gallery?sort=new']
+    ['modal', 'CATALOG:/album/woods|CATALOG:/channel/woods|VIDEO:/watch/fern|VIDEO:/watch/water', '/category/nature', '/topic/green', '/gallery?sort=new']
 ];
 for (const [name, cards, categories, tags, filters] of siteFixtures) {
     const data = await scan(fixture(name));
@@ -495,6 +495,78 @@ const wrappedDetail = await evaluate(detailSource + '\nUVDiscovery.scanDetail();
 check('heading wrapper does not hide sibling article metadata or admit another card', wrappedDetail.links.map(link =>
     `${link.role}:${link.label}:${pathOf(link.url) || '-'}`).join('|'),
     'DIRECTOR:Sam:-|ACTOR:Lee:/actors/lee|CATALOG:Woods:/collections/woods');
+
+const searchGrid = await scan(`<!doctype html><base href="${origin}"><main><div class="search_results">
+<a href="/post/aaaaaaaa"><img src="/one.jpg"><span>First clip</span></a>
+<a href="/post/bbbbbbbb"><img src="/two.jpg"><span>Second clip</span></a>
+<a href="/post/cccccccc"><img src="/three.jpg"><span>Third clip</span></a></div></main>`);
+check('search result grid is content, not page chrome', searchGrid.items.map(item => pathOf(item.pageUrl)).join('|'),
+    '/post/aaaaaaaa|/post/bbbbbbbb|/post/cccccccc');
+
+const filterBar = await structure(`<!doctype html><base href="${origin}"><main>
+<div class="blog_sort_div"><strong>Show:</strong><a href="/list?fl=top"><span class="bs_sel">Top</span></a><a href="/list?fl=all">All</a></div>
+<div class="blog_sort_div"><strong>Sort by:</strong><a href="/list?so=new">New</a><a href="/list?so=top"><span class="bs_sel">Top</span></a></div>
+<div class="vocontainer_div"><label class="vocontainer">Vids Only<input type="checkbox" style="width:0;height:0;opacity:0"><span class="checkmark"></span></label></div>
+</main>`);
+const byKindGroup = (kind, group) => filterBar.filters.filter(op => op.kind === kind && op.group === group);
+const showOps = byKindGroup('FILTER', 'Show'), sortOps = byKindGroup('SORT', 'Sort by');
+check('show links become one filter choice group', showOps.map(op => `${op.control}:${op.option}:${op.active}`).join('|'),
+    'OPTIONS:Top:true|OPTIONS:All:false');
+check('sort links keep their sort kind and active value', sortOps.map(op => `${op.control}:${op.option}:${op.active}`).join('|'),
+    'OPTIONS:New:false|OPTIONS:Top:true');
+const vidsOnly = filterBar.filters.find(op => op.label === 'Vids Only');
+check('hidden checkbox is a toggle filter with a visible label target',
+    `${vidsOnly?.kind}:${vidsOnly?.control}:${vidsOnly?.interaction}:${!!vidsOnly?.locator?.candidates?.[0]?.selector}`, 'FILTER:TOGGLE:TOGGLE:true');
+check('toggle filter clicks the visible label and flips its input', await evaluate(`(() => {
+    const op = ${JSON.stringify(vidsOnly)};
+    const label = document.querySelector(op.locator.candidates[0].selector);
+    const input = label.querySelector('input');
+    label.click();
+    return input.checked;
+})()`), true);
+
+const catalogLinks = await scan(`<!doctype html><base href="${origin}"><main><div class="grid">
+<article data-video-id="1"><a href="/view_video.php?viewkey=a"><img src="/a.jpg" alt="A"></a>
+<h2><a href="/view_video.php?viewkey=a">Clip A</a></h2><a class="uploaderLink" href="/model/ann">Ann</a></article>
+<article><a href="/view_video.php?viewkey=b"><img src="/b.jpg" alt="B"></a>
+<h2><a href="/view_video.php?viewkey=b">Clip B</a></h2><a href="/pornstar/bob">Bob</a></article>
+<div class="block_header"><div class="splitter_block_header"><span>Top PornStars</span></div>
+<a href="/Lana-Rhoades">Lana Rhoades7929</a><a href="/Riley-Reid">Riley Reid6678</a></div>
+</div></main>`);
+check('modules inside cards and model lists become catalogues', sorted(catalogLinks.items.map(
+    item => `${item.itemType}:${pathOf(item.pageUrl)}`)),
+    'CATALOG:/Lana-Rhoades|CATALOG:/Riley-Reid|CATALOG:/model/ann|CATALOG:/pornstar/bob|' +
+    'VIDEO:/view_video.php?viewkey=a|VIDEO:/view_video.php?viewkey=b');
+check('model catalogue title drops its glued counter', catalogLinks.items.find(
+    item => pathOf(item.pageUrl) === '/Lana-Rhoades')?.title, 'Lana Rhoades');
+
+const ads = await scan(`<!doctype html><base href="${origin}"><main><div class="grid">
+<a href="/watch/real1"><img src="/r1.jpg">Real one</a>
+<a href="/watch/real2"><img src="/r2.jpg">Real two</a>
+<a class="ad-slot" href="/watch/ad1"><img src="/a1.jpg">Advert one</a>
+<article><a href="/watch/ad2"><img src="/a2.jpg">Promoted clip</a><span>Sponsored</span></article>
+</div></main>`);
+check('advert cards are left out of the listing', ads.items.map(item => pathOf(item.pageUrl)).join('|'),
+    '/watch/real1|/watch/real2');
+
+await openPage(`<!doctype html><base href="${origin}"><main><article><h1>Main clip</h1><video src="/a.mp4"></video></article>
+<div id="related"><ul id="relatedVideos">
+<li><a href="/view_video.php?viewkey=one"><img src="/one.jpg"></a><div class="title"><a href="/view_video.php?viewkey=one">Clip One</a></div></li>
+<li><a href="/view_video.php?viewkey=two"><img src="/two.jpg"></a><div class="title"><a href="/view_video.php?viewkey=two">Clip Two</a></div></li>
+</ul></div></main>`);
+await evaluate(detailSource + '\ntrue');
+const nestedRelated = await evaluate('UVDiscovery.scanDetail()');
+check('related block is found by its id and class even without a heading',
+    nestedRelated.related.map(card => pathOf(card.pageUrl)).join('|'),
+    '/view_video.php?viewkey=one|/view_video.php?viewkey=two');
+
+await openPage(`<!doctype html><base href="${origin}"><main><article><h1>Main clip</h1><video src="/a.mp4"></video></article>
+<a href="/post/aaaaaaaa"><img src="/one.jpg" alt="Rel one">Rel one</a>
+<a href="/post/bbbbbbbb"><img src="/two.jpg" alt="Rel two">Rel two</a></main>`);
+await evaluate(detailSource + '\ntrue');
+const fallbackRelated = await evaluate('UVDiscovery.scanDetail()');
+check('pages without a related block fall back to other visible cards',
+    fallbackRelated.related.map(card => pathOf(card.pageUrl)).join('|'), '/post/aaaaaaaa|/post/bbbbbbbb');
 
 console.log(fails ? `\n${fails} FAILED` : '\nall discovery expectations pass');
 socket.close();

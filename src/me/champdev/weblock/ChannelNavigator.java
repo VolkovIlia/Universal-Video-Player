@@ -536,6 +536,8 @@ final class ChannelNavigator {
         if (operation == null) { out.append('-'); return; }
         out.append(operation.kind).append(':').append(operation.id).append(':').append(operation.label)
             .append(':').append(operation.url).append(':').append(operation.value).append(':')
+            .append(operation.group).append(':').append(operation.control).append(':').append(operation.option)
+            .append(':').append(operation.active).append(':')
             .append(operation.interaction).append(':').append(locatorKey(operation.locator)).append(':')
             .append(locatorKey(operation.opener)).append(';');
     }

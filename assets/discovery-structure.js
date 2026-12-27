@@ -1,6 +1,6 @@
 {
 const {classify, displayed, textOf, cleanLabel, locator, resolve, walk, readOptions,
-    primaryLink, permittedCardLink, accessBarrier, siteFooter} = window.UVDiscoveryCore;
+    primaryLink, permittedCardLink, accessBarrier, siteFooter, activeLike, controlBar} = window.UVDiscoveryCore;
 const nextText = /^(?:next(?:\s+page)?|следующая(?:\s+страница)?|далее|вперёд|[>»→]+)(?:\s*[>»→]+)?$/i;
 const moreText = /^(?:load more|show more|показать ещё|загрузить ещё)$/i;
 const urlFor = element => {
@@ -11,6 +11,33 @@ const labelFor = element => {
     const label = element.labels && element.labels[0];
     return cleanLabel(textOf(label || element, 80) || element.name || '');
 };
+// A styled checkbox or radio is often a 0x0 input under a visible label: click the label.
+const visibleLabel = element => {
+    if (!element) return null;
+    if (element.matches && element.matches('input[type=checkbox i],input[type=radio i]')) {
+        const labels = element.labels ? Array.from(element.labels) : [];
+        const wrap = element.closest && element.closest('label');
+        if (wrap && labels.indexOf(wrap) < 0) labels.push(wrap);
+        if (!labels.length && element.id) {
+            const linked = document.querySelector(`label[for="${CSS.escape(element.id)}"]`);
+            if (linked) labels.push(linked);
+        }
+        for (const label of labels) if (displayed(label)) return label;
+    }
+    return displayed(element) ? element : null;
+};
+const groupLabelFor = (el) => {
+    const fieldset = el.closest && el.closest('fieldset');
+    const legend = fieldset && fieldset.querySelector('legend');
+    if (legend && displayed(legend)) return cleanLabel(textOf(legend, 60)) || '';
+    const group = el.closest && el.closest('[role=group],[role=radiogroup],[role=tablist],[role=listbox]');
+    const named = group && (group.getAttribute('aria-label') || '');
+    if (named && displayed(group)) return cleanLabel(named) || named.trim();
+    const bar = controlBar && controlBar(el);
+    if (bar && bar.label) return cleanLabel(bar.label) || bar.label.trim();
+    if (el.type === 'radio' && el.name) return cleanLabel(el.name) || el.name;
+    return '';
+};
 const keyFor = (url, target, value) => url || JSON.stringify([target.candidates[0], value]);
 const operation = (kind, el, label, url = null, interaction = 'CLICK', value = null) => {
     const target = locator(el, url);
@@ -20,18 +47,43 @@ const operation = (kind, el, label, url = null, interaction = 'CLICK', value = n
 const addControl = (ops, kind, el, url) => {
     const label = labelFor(el);
     if (el.tagName === 'SELECT') {
+        const group = cleanLabel(textOf(el.labels && el.labels[0] || el, 60) || '') || label;
         for (const option of el.options) {
             if (option.disabled || option.parentElement.disabled) continue;
             const name = cleanLabel(option.label) || option.value;
+            if (!name) continue;
             const text = `${label} · ${name}${option.selected ? '  ✓' : ''}`.slice(0, 120);
-            if (name) ops.push(operation(kind, el, text, null, 'SELECT', option.value));
+            const op = operation(kind, el, text, null, 'SELECT', option.value);
+            if (op) ops.push(Object.assign(op, {group, option: name, control: 'SELECT', active: !!option.selected}));
         }
+        return;
+    }
+    const type = (el.getAttribute('type') || '').toLowerCase();
+    if (el.tagName === 'INPUT' && (type === 'checkbox' || type === 'radio' || type === 'range')) {
+        const target = type === 'range' ? (displayed(el) ? el : visibleLabel(el)) : visibleLabel(el);
+        if (!target) return;
+        const raw = labelFor(el) || cleanLabel(el.value || '');
+        if (!raw || /^(back|close|назад|закрыть)$/i.test(raw)) return;
+        const interaction = type === 'range' ? 'SELECT' : 'TOGGLE';
+        const op = operation(kind, target, raw, null, interaction, type === 'range' ? el.value : null);
+        if (!op) return;
+        ops.push(Object.assign(op, {
+            group: groupLabelFor(el), option: raw,
+            control: type === 'radio' ? 'RADIO' : type === 'checkbox' ? 'TOGGLE' : 'RANGE',
+            active: !!el.checked || activeLike(target) || activeLike(el)}));
         return;
     }
     if (/^(back|close|назад|закрыть)$/i.test(label)) return;
     const interaction = el.type === 'checkbox' || el.type === 'radio' ? 'TOGGLE' :
         el.type === 'range' ? 'SELECT' : 'CLICK';
-    ops.push(operation(kind, el, label, url, interaction));
+    const op = operation(kind, el, label, url, interaction);
+    if (!op) return;
+    const bar = controlBar && controlBar(el);
+    if (bar) {
+        const group = bar.label ? (cleanLabel(bar.label) || bar.label.trim()) : '';
+        Object.assign(op, {group: group, option: label, control: 'OPTIONS', active: activeLike(el)});
+    }
+    ops.push(op);
 };
 const searchRank = el => (el.type === 'search' ? 3 : 0) +
     (el.getAttribute('role') === 'searchbox' ? 3 : 0) +
@@ -234,7 +286,8 @@ const scanStructure = raw => {
         seenElements.add(el);
         const result = classify(el);
         if (!result || !collected[result.kind] ||
-            (result.kind !== 'SEARCH' && el.tagName !== 'LINK' && !displayed(el))) return;
+            (result.kind !== 'SEARCH' && el.tagName !== 'LINK' && !displayed(el) &&
+                !((result.kind === 'FILTER' || result.kind === 'SORT') && visibleLabel(el)))) return;
         if (result.kind !== 'SEARCH' && result.kind !== 'PAGINATION' && siteFooter(el)) return;
         const bucket = collected[result.kind];
         if (result.kind === 'SEARCH' || result.kind === 'PAGINATION') bucket.push(el);

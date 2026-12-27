@@ -14,7 +14,7 @@ import java.util.List;
 
 /** Last parsed catalog for a URL: shown immediately, refreshed by the live page in the background. */
 final class ChannelCache {
-    private static final int VERSION = 9;
+    private static final int VERSION = 10;
     private static final int MAX_ENTRIES = 40;
 
     static final class Entry {

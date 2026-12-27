@@ -12,6 +12,7 @@
     <string name="channel_search_empty">Enter a query</string>
     <string name="channel_categories">Categories</string>
     <string name="channel_filters">Filters</string>
+    <string name="channel_quick_search">Quick search</string>
     <string name="channel_tags">Tags</string>
     <string name="channel_catalogs">Catalogs</string>
     <string name="channel_reset">Reset</string>

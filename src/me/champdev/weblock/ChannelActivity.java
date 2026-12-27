@@ -28,6 +28,7 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Deque;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -805,7 +806,9 @@ public class ChannelActivity extends Home implements ChannelWebView.Listener {
         if (left == right) return true;
         if (left == null || right == null) return false;
         return TextUtils.equals(left.id, right.id) && TextUtils.equals(left.label, right.label)
-            && TextUtils.equals(left.url, right.url) && TextUtils.equals(left.value, right.value);
+            && TextUtils.equals(left.url, right.url) && TextUtils.equals(left.value, right.value)
+            && TextUtils.equals(left.group, right.group) && TextUtils.equals(left.control, right.control)
+            && TextUtils.equals(left.option, right.option) && left.active == right.active;
     }
 
     @Override public void onInferredCatalog(String url) {
@@ -1116,14 +1119,179 @@ public class ChannelActivity extends Home implements ChannelWebView.Listener {
         if (structure == null) return;
         resetOffered = false;
         addChipRow(App.t(R.string.channel_categories), structure.categories, "");
-        addChipRow(App.t(R.string.channel_filters), structure.filters, "");
-        addChipRow(App.t(R.string.channel_tags), structure.tags, "#");
+        addQuickSearchRow();
         if (!resetOffered && (!label.isEmpty() || activeId != null)) {
             LinearLayout row = new LinearLayout(this);
             row.setPadding(0, dp(4), 0, 0);
             row.addView(resetPill());
             chipsBox.addView(row);
         }
+    }
+
+    /** One native row of quick searches: filter choices and toggles first, then tags. */
+    private void addQuickSearchRow() {
+        List<ChannelData.Operation> filters = structure.filters == null ? Collections.emptyList() : structure.filters;
+        List<ChannelData.Operation> tags = structure.tags == null ? Collections.emptyList() : structure.tags;
+        if (filters.isEmpty() && tags.isEmpty()) return;
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        TextView caption = text(App.t(R.string.channel_filters), sp(12, 11), MUTED, true);
+        caption.setPadding(0, dp(8), 0, 0);
+        box.addView(caption);
+        HorizontalScrollView scroll = new HorizontalScrollView(this);
+        scroll.setHorizontalScrollBarEnabled(false);
+        scroll.setClipToPadding(false);
+        scroll.setFocusable(false);
+        LinearLayout row = new LinearLayout(this);
+        row.setPadding(0, dp(2), 0, dp(2));
+        if (!resetOffered && (!label.isEmpty() || activeId != null)) row.addView(resetPill());
+
+        Map<String, List<ChannelData.Operation>> groups = new LinkedHashMap<>();
+        List<Object> entries = new ArrayList<>();
+        for (ChannelData.Operation operation : filters) {
+            String control = operation.control == null ? "" : operation.control;
+            boolean grouped = "SELECT".equals(control) || "RADIO".equals(control) ||
+                "OPTIONS".equals(control) && operation.group != null && !operation.group.isEmpty();
+            if (!grouped) {
+                entries.add(operation);
+                continue;
+            }
+            String key = choiceKey(operation, control);
+            List<ChannelData.Operation> group = groups.get(key);
+            if (group == null) {
+                group = new ArrayList<>();
+                groups.put(key, group);
+                entries.add(group);
+            }
+            group.add(operation);
+        }
+        for (Object entry : entries) {
+            if (entry instanceof ChannelData.Operation) row.addView(filterChip((ChannelData.Operation) entry));
+            else {
+                @SuppressWarnings("unchecked")
+                List<ChannelData.Operation> group = (List<ChannelData.Operation>) entry;
+                row.addView(choiceChip(group));
+            }
+        }
+        if (!tags.isEmpty()) {
+            if (tags.size() <= 8) {
+                for (ChannelData.Operation tag : tags) row.addView(tagChip(tag));
+            } else row.addView(tagChooserChip(tags));
+        }
+        scroll.addView(row);
+        box.addView(scroll);
+        chipsBox.addView(box);
+    }
+
+    private static String choiceKey(ChannelData.Operation operation, String control) {
+        String group = operation.group == null ? "" : operation.group;
+        if ("SELECT".equals(control) || "RADIO".equals(control)) {
+            ChannelData.Locator locator = operation.locator;
+            ChannelData.Candidate first = locator == null || locator.candidates.isEmpty() ? null : locator.candidates.get(0);
+            String target = first == null ? "" : first.id + "|" + first.name + "|" + first.href + "|" + first.selector;
+            return control + "|" + operation.kind + "|" + group + "|" + target;
+        }
+        return control + "|" + operation.kind + "|" + group;
+    }
+
+    private static String optionLabel(ChannelData.Operation operation) {
+        if (operation.option != null && !operation.option.isEmpty()) return operation.option;
+        return operation.label == null ? "" : operation.label;
+    }
+
+    private TextView filterChip(ChannelData.Operation operation) {
+        String name = optionLabel(operation);
+        String group = operation.group == null ? "" : operation.group;
+        String text = "TOGGLE".equals(operation.control) && !group.isEmpty() ? group + ": " + name : name;
+        if (operation.active) text = "✓ " + text;
+        TextView chip = chip(v -> run(operation));
+        chip.setText(text);
+        chip.setTextColor(operation.active ? Color.WHITE : TEXT);
+        chip.setBackground(rounded(operation.active ? ACCENT : CARD, dp(22)));
+        return chip;
+    }
+
+    private TextView choiceChip(List<ChannelData.Operation> group) {
+        ChannelData.Operation first = group.get(0);
+        ChannelData.Operation active = null;
+        int activeIndex = -1;
+        for (int i = 0; i < group.size(); i++) if (group.get(i).active) { active = group.get(i); activeIndex = i; break; }
+        String label = first.group == null ? "" : first.group;
+        String value = active == null ? "" : optionLabel(active);
+        String text = label.isEmpty() ? (value.isEmpty() ? optionLabel(first) : value) + " ▾"
+            : value.isEmpty() ? label + " ▾" : label + ": " + value + " ▾";
+        final String title = label.isEmpty() ? App.t(R.string.channel_filters) : label;
+        boolean on = activeIndex > 0;
+        TextView chip = chip(v -> chooseFilter(title, group));
+        chip.setText(text);
+        chip.setTextColor(on ? Color.WHITE : TEXT);
+        chip.setBackground(rounded(on ? ACCENT : CARD, dp(22)));
+        return chip;
+    }
+
+    private void chooseFilter(String title, List<ChannelData.Operation> group) {
+        CharSequence[] labels = new CharSequence[group.size()];
+        int checked = -1;
+        for (int i = 0; i < group.size(); i++) {
+            ChannelData.Operation operation = group.get(i);
+            labels[i] = optionLabel(operation);
+            if (operation.active) checked = i;
+        }
+        new android.app.AlertDialog.Builder(this).setTitle(title)
+            .setSingleChoiceItems(labels, checked, (dialog, which) -> {
+                dialog.dismiss();
+                ChannelData.Operation operation = group.get(which);
+                if (operation.active && operation.interaction == ChannelData.Interaction.CLICK) return;
+                run(operation);
+            }).show();
+    }
+
+    private boolean urlActive(ChannelData.Operation operation) {
+        return operation.url != null && currentUrl != null &&
+            TextUtils.equals(ChannelItems.key(operation.url), ChannelItems.key(currentUrl));
+    }
+
+    private TextView tagChip(ChannelData.Operation operation) {
+        String text = operation.label == null ? "" : operation.label;
+        if (!text.startsWith("#")) text = "#" + text;
+        boolean on = urlActive(operation) || operation.id != null && operation.id.equals(activeId);
+        TextView chip = chip(v -> run(operation));
+        chip.setText(text);
+        chip.setTextColor(on ? Color.WHITE : TEXT);
+        chip.setBackground(rounded(on ? ACCENT : CARD, dp(22)));
+        return chip;
+    }
+
+    private TextView tagChooserChip(List<ChannelData.Operation> tags) {
+        ChannelData.Operation active = null;
+        for (ChannelData.Operation tag : tags) {
+            if (urlActive(tag) || tag.id != null && tag.id.equals(activeId)) { active = tag; break; }
+        }
+        String text = active != null && active.label != null && !active.label.isEmpty()
+            ? "#" + active.label.replaceFirst("^#", "") + " · " + tags.size() + " ▾"
+            : App.t(R.string.channel_tags) + " · " + tags.size() + " ▾";
+        final String title = App.t(R.string.channel_quick_search);
+        TextView chip = chip(v -> chooseTag(title, tags));
+        chip.setText(text);
+        chip.setTextColor(active != null ? Color.WHITE : TEXT);
+        chip.setBackground(rounded(active != null ? ACCENT : CARD, dp(22)));
+        return chip;
+    }
+
+    private void chooseTag(String title, List<ChannelData.Operation> tags) {
+        CharSequence[] labels = new CharSequence[tags.size()];
+        int checked = -1;
+        for (int i = 0; i < tags.size(); i++) {
+            ChannelData.Operation tag = tags.get(i);
+            String label = tag.label == null ? "" : tag.label;
+            labels[i] = label.startsWith("#") ? label : "#" + label;
+            if (urlActive(tag) || tag.id != null && tag.id.equals(activeId)) checked = i;
+        }
+        new android.app.AlertDialog.Builder(this).setTitle(title)
+            .setSingleChoiceItems(labels, checked, (dialog, which) -> {
+                dialog.dismiss();
+                run(tags.get(which));
+            }).show();
     }
 
     private boolean resetOffered;

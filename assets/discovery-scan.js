@@ -4,22 +4,37 @@ const api = window.UVDiscovery;
 const MAX_BYTES = 384 * 1024;
 const MAX_ITEMS = 96;
 const fieldRanks = {JSON_LD: 5, MICRODATA: 4, MEDIA: 3, OPEN_GRAPH: 3, ARIA: 2, STRUCTURAL: 2, TEXT: 1};
-const relatedLabel = /^(?:related(?: videos)?|similar(?: videos)?|recommended(?: videos)?|похожие(?: видео)?|рекомендации)$/i;
+const relatedLabel = /^(?:related(?:\s+(?:videos?|clips?|content))?|more\s+videos?|similar(?:\s+videos?)?|recommended(?:\s+for\s+you|\s+videos?)?|you\s+may\s+(?:also\s+)?like|похожие(?:\s+видео)?|рекомендации|с\s+этим\s+также\s+смотрят)$/i;
+const relatedName = /(?:^|[-_\s])(?:related|similar|recommended)(?:$|[-_\s])/i;
+const videoHref = /(?:view_video|watch|\/video(?:\/|\?|$)|\/post\/[0-9a-f]{6,})/i;
 const relatedTab = () => Array.from(document.querySelectorAll('button[aria-controls],[role=tab][aria-controls],a[aria-controls]'))
     .find(el => core.displayed(el) && relatedLabel.test(core.textOf(el, 80)));
 const relatedRoot = () => {
     const tab = relatedTab();
     const controlled = tab && document.getElementById(tab.getAttribute('aria-controls'));
     if (controlled && core.displayed(controlled)) return controlled;
-    const candidates = document.querySelectorAll('section,aside,[role=region],[role=tabpanel],[id*=related i]');
+    const candidates = document.querySelectorAll('section,aside,ul,ol,[role=region],[role=tabpanel],' +
+        '[id*=related i],[id*=similar i],[id*=recommended i],[class*=related i],[class*=similar i],[class*=recommended i]');
+    let best = null, bestDepth = -1;
     for (const root of candidates) {
-        if (!core.displayed(root)) continue;
+        if (!core.displayed(root) || root.closest('header,footer,nav')) continue;
+        const names = (root.id || '') + ' ' + (typeof root.className === 'string' ? root.className : '');
         const heading = root.querySelector(':scope > h2,:scope > h3,:scope > [role=heading]');
         const labelled = document.getElementById(root.getAttribute('aria-labelledby') || '');
-        const title = root.getAttribute('aria-label') || core.textOf(labelled || heading, 80);
-        if (relatedLabel.test(title.trim())) return root;
+        const title = (root.getAttribute('aria-label') || core.textOf(labelled || heading, 80)).trim();
+        const titled = relatedLabel.test(title);
+        if (!titled && !relatedName.test(names)) continue;
+        let videos = 0;
+        const anchors = root.getElementsByTagName('a');
+        for (let index = 0; index < anchors.length && videos < 2; index++) {
+            if (videoHref.test(anchors[index].getAttribute('href') || '')) videos++;
+        }
+        if (videos < (titled ? 1 : 2)) continue;
+        let depth = 0;
+        for (let node = root; node && node.nodeType === 1; node = node.parentElement) depth++;
+        if (depth > bestDepth) { best = root; bestDepth = depth; }
     }
-    return null;
+    return best;
 };
 const fields = ['title', 'posterUrl', 'description', 'durationSeconds'];
 const mergeRecord = (left, right) => {
@@ -47,6 +62,8 @@ const mergeRecord = (left, right) => {
 function* records(state, root, scope) {
     if (!root) return;
     yield* core.structuralItems(root);
+    // A related shelf is read from visible cards only: hidden panels and page metadata never describe it.
+    if (scope === 'related') return;
     yield* core.microdataItems(root);
     const metadata = scope === 'listing' ? document : root;
     for (const value of core.jsonRecords(metadata, state.errors)) {
@@ -58,7 +75,7 @@ function* records(state, root, scope) {
 const newState = scope => {
     const state = {url: location.href, body: document.body, scope, errors: [], pending: null,
         key: core.canonical(location.href), cursor: null, progress: 0, documentType: core.documentType()};
-    const root = scope === 'related' ? relatedRoot() : document.body;
+    const root = scope === 'related' ? (relatedRoot() || document.body) : document.body;
     state.records = records(state, root, scope);
     return state;
 };

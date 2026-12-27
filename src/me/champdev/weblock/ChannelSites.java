@@ -13,6 +13,7 @@ import java.util.Set;
 final class ChannelSites {
     private static final String RECENTS = "channelRecents";
     private static final String ADULT = "channelAdultHosts";
+    private static final String CLEARED = "channelAdultClear";
     // Generic host words that mark an adult site even when it is not in any adult list.
     private static final String ADULT_WORDS = "porn|sex|xxx|fuck|pussy|nude|naked|erotic|hentai|milf|boobs|tits|anal|escort|jav|onlyfans|brazzers|xvideos|xnxx|xhamster|redtube|youporn|spankbang|eporner|chaturbate|stripchat|bongacams|cam4|livejasmin";
     private static final java.util.regex.Pattern ADULT_HOST = java.util.regex.Pattern.compile("(?:^|[.-])(?:" + ADULT_WORDS + ")(?:[.-]|$)|" + ADULT_WORDS);
@@ -74,27 +75,66 @@ final class ChannelSites {
         return new HashSet<>(App.prefs.getStringSet(ADULT, Collections.emptySet()));
     }
 
+    private static Set<String> clearedHosts() {
+        return new HashSet<>(App.prefs.getStringSet(CLEARED, Collections.emptySet()));
+    }
+
     /** Marks the channel's host as 18+ (a page's own rating meta or the viewer's choice). */
     static void markAdult(String url) {
         String host = hostKey(url);
         if (host == null) return;
-        Set<String> all = adultHosts();
-        if (all.add(host)) App.prefs.edit().putStringSet(ADULT, all).apply();
+        Set<String> all = adultHosts(), cleared = clearedHosts();
+        boolean marked = all.add(host), restored = cleared.remove(host);
+        if (marked || restored) {
+            android.content.SharedPreferences.Editor editor = App.prefs.edit();
+            if (marked) editor.putStringSet(ADULT, all);
+            if (restored) editor.putStringSet(CLEARED, cleared);
+            editor.apply();
+        }
     }
 
     static void unmarkAdult(String url) {
         String host = hostKey(url);
         if (host == null) return;
-        Set<String> all = adultHosts();
-        if (all.remove(host)) App.prefs.edit().putStringSet(ADULT, all).apply();
+        Set<String> all = adultHosts(), cleared = clearedHosts();
+        boolean removed = all.remove(host), deferred = cleared.add(host);
+        if (removed || deferred) {
+            android.content.SharedPreferences.Editor editor = App.prefs.edit();
+            if (removed) editor.putStringSet(ADULT, all);
+            if (deferred) editor.putStringSet(CLEARED, cleared);
+            editor.apply();
+        }
+    }
+
+    /** Every channel/site the viewer can mark in Settings: recent channels plus any address already marked 18+. */
+    static List<String> managedUrls() {
+        List<String> values = new ArrayList<>(recentAll());
+        Set<String> known = new HashSet<>();
+        for (String value : values) {
+            String host = hostKey(value);
+            if (host != null) known.add(host);
+        }
+        for (String host : adultHosts()) {
+            if (host != null && !host.isEmpty() && known.add(host.toLowerCase(Locale.ROOT))) {
+                values.add("https://" + host + "/");
+            }
+        }
+        return values;
+    }
+
+    static int markedCount() {
+        int count = 0;
+        for (String url : managedUrls()) if (isAdult(url)) count++;
+        return count;
     }
 
     private static boolean looksAdult(String url) {
         if (Sites.adultSite(url)) return true;
         String host = hostKey(url);
         if (host == null) return false;
-        if (ADULT_HOST.matcher(host).find()) return true;
-        return adultHosts().contains(host);
+        if (adultHosts().contains(host)) return true;
+        if (clearedHosts().contains(host)) return false;
+        return ADULT_HOST.matcher(host).find();
     }
 
     /** Whether this channel address is 18+ content: a known adult site, an adult-sounding host, or marked by its page. */

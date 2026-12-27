@@ -1,6 +1,6 @@
 {
 const core = window.UVDiscoveryCore;
-const {AD_PATH, NAV_PATH, PAGE_LINK, SOCIAL_HOST, NAV_TEXT, ACTION_TEXT, canonical, searchUrl,
+const {AD_PATH, NAV_PATH, PAGE_LINK, PROFILE_PATH, SOCIAL_HOST, NAV_TEXT, ACTION_TEXT, canonical, searchUrl,
     sameHost, closest, textOf, displayed, usableTitle, cleanLabel, chromeMenu, siteFooter} = core;
 const NAV = 'nav,header,footer,[role=navigation],[role=menubar],[role=tablist]';
 const PAGER = '[aria-label*=pagination i],[class*=pagination i],.pager,[data-pagination]';
@@ -25,7 +25,79 @@ const NEXT = /^(?:load more|show more|next(?:\s+page)?|следующая(?:\s+�
 const PROMO_TEXT = /^(?:join|follow|tritt|подпишись|подписывайтесь|вступайте|заходите)\b.*(?:telegram|телеграм|discord|whatsapp|channel|kanal|канал|linktree)/i;
 const SORT = /sort|order|сортир|порядок/i;
 const FILTER_FIELD = /filter|genre|category|year|quality|resolution|language|duration|фильтр|жанр|год|качество|язык|длитель/i;
+const PROFILE_COUNT = /\D\s*\d[\d.,]*\s*[KMB]?\s*$/i;
+const SECTION_HEAD = /^(?:top\s+|popular\s+|new\s+)?(?:models?|pornstars?|stars|channels?|studios?|creators?|categories|genres?|tags?|performers?|actors?|actresses?)\b/i;
 const choice = kind => ({kind, strength: 0});
+const activeLike = (element) => {
+    if (!element) return false;
+    const on = (node) => !!node && (
+        ['page', 'true'].includes(node.getAttribute && node.getAttribute('aria-current')) ||
+        ['true'].includes(node.getAttribute && node.getAttribute('aria-pressed')) ||
+        ['true'].includes(node.getAttribute && node.getAttribute('aria-selected')) ||
+        ['true'].includes(node.getAttribute && node.getAttribute('aria-checked')) ||
+        /(?:^|[-\s_])(?:active|selected|current|sel|checked)(?:$|[-\s_])/i.test(
+            (typeof node.className === 'string' ? node.className : '') + ' ' + (node.id || '')));
+    if (on(element)) return true;
+    if (!element.querySelector) return false;
+    const marked = element.querySelector('[class*="sel" i],[class*="active" i],[class*="current" i],' +
+        '[aria-current]:not([aria-current="false"]),[aria-selected=true],[aria-pressed=true],[aria-checked=true]');
+    return !!marked && on(marked);
+};
+const controlBar = (element) => {
+    let node = element;
+    for (let hop = 0; hop < 4 && node && node.parentElement; hop++) {
+        node = node.parentElement;
+        if (/^(MAIN|BODY|HTML)$/.test(node.tagName)) break;
+        if (chromeMenu(node) || siteFooter(node)) return null;
+        const names = ((typeof node.className === 'string' ? node.className : '') + ' ' + (node.id || ''))
+            .replace(/([a-z0-9])([A-Z])/g, '$1 $2').replace(/[-_]+/g, ' ').toLowerCase();
+        const named = /\b(?:sort|sorts|sorting|filter|filters|refine|order)\b/.test(names);
+        let label = '';
+        const lead = node.querySelector(':scope > strong,:scope > b,:scope > label,:scope > legend,:scope > h1,:scope > h2,:scope > h3,:scope > h4,:scope > [class*="title" i]');
+        if (lead && !lead.querySelector('a[href]')) label = textOf(lead, 40).replace(/[:：]\s*$/, '').trim();
+        const sort = label ? /sort|order|сортир/i.test(label) : /\b(?:sort|sorting|order)\b/.test(names);
+        const show = /filter|refine|show|view|display|sort|order|select|показать|фильтр|сортир/i.test(label) ||
+            /\b(?:filter|filters|refine|sort|sorts|sorting|order)\b/.test(names);
+        if (named || show) return {node: node, label: label, sort: sort};
+    }
+    return null;
+};
+const headingHint = (element) => {
+    let node = element;
+    for (let hop = 0; hop < 4 && node && node.parentElement; hop++) {
+        node = node.parentElement;
+        if (/^(MAIN|BODY|HTML)$/.test(node.tagName)) break;
+        if (chromeMenu(node) || siteFooter(node)) return false;
+        const lead = node.querySelector(':scope > strong,:scope > h1,:scope > h2,:scope > h3,:scope > h4,' +
+            ':scope > [class*="header" i],:scope > [class*="title" i]');
+        if (lead && SECTION_HEAD.test(textOf(lead, 80).trim())) return true;
+    }
+    return false;
+};
+const controlNear = (element) => {
+    let node = element;
+    for (let hop = 0; hop < 4 && node && node.parentElement; hop++) {
+        node = node.parentElement;
+        if (/^(MAIN|BODY|HTML)$/.test(node.tagName)) break;
+        const names = ((typeof node.className === 'string' ? node.className : '') + ' ' + (node.id || ''))
+            .replace(/([a-z0-9])([A-Z])/g, '$1 $2').replace(/[-_]+/g, ' ').toLowerCase();
+        if (/\b(?:sort|sorts|sorting|filter|filters|refine|order)\b/.test(names)) return true;
+    }
+    return false;
+};
+// A catalogue is a link to a pool of videos (a model, channel, studio or section), not an individual watch page.
+const catalogHint = (element, url, label) => {
+    if (!url || searchUrl(url) || watchUrl(url)) return null;
+    const raw = String(label || '').trim();
+    const profile = PROFILE_PATH.test(url.pathname) || /^\/@[^/]+\/?$/.test(url.pathname);
+    const counted = raw.length >= 3 && raw.length <= 80 && PROFILE_COUNT.test(raw) && /[^\d]/.test(raw);
+    if (!profile && !counted) return null;
+    if (closest(element, NAV) || chromeMenu(element) || siteFooter(element)) return null;
+    if (tagLink(element, url, cleanLabel(raw) || raw)) return null;
+    if (profile) return {kind: 'CATALOG', strength: 2};
+    if (counted && headingHint(element)) return {kind: 'CATALOG', strength: 2};
+    return null;
+};
 const hasRel = (element, value) => {
     const rel = (element.getAttribute('rel') || '').toLowerCase();
     return rel === value || rel.indexOf(value + ' ') >= 0 || rel.indexOf(' ' + value) >= 0;
@@ -70,20 +142,23 @@ const controlKind = (element, label, filter, url) => {
     const identity = `${label} ${element.name || ''} ${element.id || ''} ${url ? url.search : ''}`;
     const type = (element.getAttribute('type') || 'text').toLowerCase();
     const searchArea = closest(element, '[role=search],.search-form');
-    const sort = SORT.test(identity) || (filter && SORT.test(filter.getAttribute('aria-label') || ''));
+    const needsBar = filter || (element.tagName !== 'A' && element.tagName !== 'BUTTON') || controlNear(element);
+    const bar = needsBar && controlBar ? controlBar(element) : null;
+    const box = filter || (bar && bar.node);
+    const sort = SORT.test(identity) || (filter && SORT.test(filter.getAttribute('aria-label') || '')) || !!(bar && bar.sort);
     if ((element.tagName === 'INPUT' || element.tagName === 'TEXTAREA') &&
         ['search', 'text'].includes(type)) {
-        if (filter && (!searchArea || filter.contains(searchArea))) return null;
+        if (box && (!searchArea || box.contains(searchArea))) return null;
         if (type === 'search' || searchArea || element.getAttribute('role') === 'searchbox' ||
             /^(q|query|search|s|keywords?)$/i.test(element.name || '') ||
             /search|поиск/i.test(element.getAttribute('placeholder') || '')) return 'SEARCH';
         return null;
     }
     if (element.tagName === 'SELECT' || ['range', 'checkbox', 'radio'].includes(type)) {
-        if (filter || (!searchArea && (sort || FILTER_FIELD.test(identity)))) return sort ? 'SORT' : 'FILTER';
+        if (box || !searchArea) return sort ? 'SORT' : 'FILTER';
         return null;
     }
-    if (filter && !searchArea) return sort ? 'SORT' : 'FILTER';
+    if (box && !searchArea) return sort ? 'SORT' : 'FILTER';
     if (/filter|sort|фильтр|сортир/i.test(identity) &&
         (element.hasAttribute('aria-controls') || element.hasAttribute('aria-haspopup') ||
         element.hasAttribute('aria-expanded'))) return sort ? 'SORT' : 'FILTER';
@@ -119,9 +194,14 @@ const classifyNow = (element, context = {}) => {
     if (url && tagLink(element, url, label)) return choice('TAG');
     const nav = closest(element, NAV);
     const menu = chromeMenu(element);
+    const dataCategory = element.hasAttribute('data-category');
+    if (url && !nav && !menu && !dataCategory) {
+        const catalog = catalogHint(element, url, label);
+        if (catalog) return catalog;
+    }
     const menuLink = menu && !siteFooter(element) && url && url.pathname !== '/' &&
         !NAV_PATH.test(url.pathname) && !NAV_PATH.test(url.pathname + url.search);
-    if (element.hasAttribute('data-category') || (!card && url && !watchUrl(url) && !searchUrl(url) &&
+    if (dataCategory || (!card && url && !watchUrl(url) && !searchUrl(url) &&
         !PROFILE.test(url.pathname) && ((menuLink || (nav && url.pathname !== '/' && !NAV_PATH.test(url.pathname))) ||
         closest(element, SECTION)))) return choice('CATEGORY');
     if (!url || nav || canonical(location.href) === url.href) return null;
@@ -202,5 +282,5 @@ const accessBarrier = () => {
     return null;
 };
 Object.assign(core, {classify, cleanLabel, explicitCard: element => closest(element, CARDS), permittedCardLink,
-    genericArticle, primaryLink, documentType, accessBarrier});
+    genericArticle, primaryLink, documentType, accessBarrier, catalogHint, activeLike, controlBar});
 }

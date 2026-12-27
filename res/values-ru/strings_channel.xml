@@ -12,6 +12,7 @@
     <string name="channel_search_empty">Введите запрос</string>
     <string name="channel_categories">Категории</string>
     <string name="channel_filters">Фильтры</string>
+    <string name="channel_quick_search">Быстрый поиск</string>
     <string name="channel_tags">Теги</string>
     <string name="channel_catalogs">Каталоги</string>
     <string name="channel_reset">Сбросить</string>

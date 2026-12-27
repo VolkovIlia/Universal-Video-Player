@@ -16,6 +16,7 @@ const searchUrl = (url) => {
 };
 const VIDEO_PATH = /(^|\/)(watch|w|video|videos|videok|play|player|movie|movies|film|films|serial|serials|series|episode|episodes|ep|media|vod|post|releases?|titles?)(\/|$)/i;
 const PAGE_LINK = /(^|\/)page\/?\d+(\/|$)|[?&]page=/i;
+const PROFILE_PATH = /(?:^|\/)(?:models?|pornstars?|channels?|studios?|creators?|authors?|users?|u|blogs?|profiles?|members?|performers?|actors?|actresses?)(?:\/|$)/i;
 const POST_ID_PATH = /^\/post\/[0-9a-f]{8,}\/?$/i;
 const SOCIAL_HOST = /(^|\.)(facebook\.com|fb\.com|twitter\.com|x\.com|instagram\.com|t\.me|telegram\.me|telegram\.org|tiktok\.com|vk\.com|vk\.ru|wa\.me|whatsapp\.com|pinterest\.com|linkedin\.com|reddit\.com|threads\.net|threads\.com|youtube\.com|youtu\.be|discord\.gg|discord\.com|patreon\.com|snapchat\.com)$/i;
 const NAV_TEXT = /^(?:about|contact|privacy|terms|login|sign in|register|help|faq|о проекте|контакты|вход|регистрация|back(?:\s+to)?\s+home(?:\s+page)?|go\s+back|return(?:\s+to)?\s+home(?:\s+page)?|home\s+page|назад|главная|на\s+главную|вернуться(?:\s+на\s+главную)?|cookie\s+(?:notice|policy|settings)|notice\s+to\s+users|dmca|legal\s+notice|imprint|impressum|privacy\s+policy|terms\s+of\s+(?:service|use)|18\s*u\.?s\.?c\.?\s*2257|content\s+removal|report(?:\s+\w+)?|support|advertise|vip|log\s+in|sign\s+up|log\s+out|create\s+account|parental\s+controls?)$/i;
@@ -102,8 +103,15 @@ const chromeName = (element) => {
     if (runCache) runCache.names.set(element, value);
     return value;
 };
-const CHROME_WORDS = /\b(?:cookie|consent|gdpr|breadcrumbs?|pagination|pager|sidebar|masthead|sub ?menu|dropdown menu|main ?menu|top ?menu|top ?panel|top ?bar|navbar|nav bar|navigation|site (?:header|footer|menu|nav)|page (?:header|footer)|global (?:header|footer)|top header|header menu|footer|legal|menu|nav|search form|search bar|search box|search wrapper|search section|search drawer|search panel|search modal|search overlay|search suggestions?|recent searches?|trending searches?|search results?)\b/;
-const chromeNameMatch = (name) => CHROME_WORDS.test(name) || /^\s*header\b/.test(name);
+// Search result grids often carry "search results" in their class: that is content, not chrome.
+const CHROME_WORDS = /\b(?:cookie|consent|gdpr|breadcrumbs?|pagination|pager|sidebar|masthead|sub ?menu|dropdown menu|main ?menu|top ?menu|top ?panel|top ?bar|navbar|nav bar|navigation|site (?:header|footer|menu|nav)|page (?:header|footer)|global (?:header|footer)|top header|header menu|footer|legal|menu|nav|search form|search bar|search box|search wrapper|search section|search drawer|search panel|search modal|search overlay|search suggestions?|recent searches?|trending searches?)\b/;
+// "hasActionMenu" is a card's own kebab button, not a navigation menu.
+const chromeNameMatch = (name) => {
+    const scrubbed = name.replace(/\b(?:has|with)\s+action\s+menu\b/g, '').replace(/^\s*(?:has|with)\b/, '');
+    return (CHROME_WORDS.test(scrubbed) && !/^\s*(?:has|with)\b/.test(scrubbed)) || /^\s*header\b/.test(scrubbed);
+};
+const menuName = (name) => /\b(?:menu|nav|navigation|navbar|nav bar|top panel|top menu|main menu|header menu|site header|top header)\b/.test(name) &&
+    !/\b(?:has|with)\s+action\s+menu\b/.test(name) && !/^\s*(?:has|with)\b/.test(name);
 // A card's own header/footer/tags are content, not site chrome.
 const cardScope = (element) => {
     if (runCache) {
@@ -181,8 +189,7 @@ const chromeMenu = (element) => {
         const role = (node.getAttribute('role') || '').toLowerCase();
         if (role === 'banner' || role === 'navigation' || role === 'menubar') { result = true; break; }
         const name = chromeName(node);
-        if (/\b(?:menu|nav|navigation|navbar|nav bar|top panel|top menu|main menu|header menu|site header|top header)\b/.test(name) ||
-            /^\s*header\b/.test(name)) { result = true; break; }
+        if (menuName(name) || /^\s*header\b/.test(name)) { result = true; break; }
     }
     if (runCache) runCache.menu.set(element, result);
     return result;
@@ -195,6 +202,8 @@ const cleanLabel = (raw) => {
     if (counted !== label) label = counted.trim();
     const ranked = label.replace(/^\d[\d.,]*[KMB]?\s+(?=\S)/i, '');
     if (ranked !== label && ranked.length >= 2) label = ranked.trim();
+    const unnumbered = label.replace(/^(.+?[^\d\s])\s*\d[\d.,]*\s*[KMB]?\s*$/i, '$1');
+    if (unnumbered !== label && unnumbered.length >= 2) label = unnumbered.trim();
     return /\D/.test(label) ? label : '';
 };
 const displayed = (element) => {
@@ -591,15 +600,50 @@ const kindFor = (types, text) => {
     if (/live|прямой эфир/.test(joined)) return 'LIVE';
     return 'UNKNOWN';
 };
+// A card or one of its short wrappers marked as an advert: native ad slots are not results.
+const AD_WORDS = /\b(?:ads?|adverts?|advertisement|advertising|sponsored|sponsored post|promoted|promo|partner|native ad|outbrain|taboola)\b/i;
+const AD_FLAGS = ['data-ad', 'data-advertisement', 'data-ad-slot', 'data-ad-unit', 'data-promoted',
+    'data-sponsored', 'data-is-ad', 'data-native-ad', 'data-ads'];
+const AD_BADGE = /^(?:ad|ads|advert|advertisement|sponsored|promoted(?:\s+video)?|реклама|промо)$/i;
+const adTokens = (node) => ((typeof node.className === 'string' ? node.className : '') + ' ' + (node.id || ''))
+    .replace(/([a-z0-9])([A-Z])/g, '$1 $2').replace(/[_-]+/g, ' ').toLowerCase();
+const adMarked = (element) => {
+    if (!element || element.nodeType !== 1) return false;
+    if (runCache) {
+        const known = runCache.ads && runCache.ads.get(element);
+        if (known !== undefined) return known;
+    }
+    let marked = false;
+    for (let node = element, hop = 0; node && node.nodeType === 1 && hop < 6; node = node.parentElement, hop++) {
+        if (/^(BODY|HTML|MAIN)$/.test(node.tagName)) break;
+        if (AD_FLAGS.some(flag => node.hasAttribute && node.hasAttribute(flag))) { marked = true; break; }
+        if (node.matches && node.matches('[rel~=sponsored i]')) { marked = true; break; }
+        if (AD_WORDS.test(adTokens(node))) { marked = true; break; }
+        if (/^(?:ad|ads|advert|advertisement|sponsored|promoted|реклама)$/i.test(
+            ((node.getAttribute && (node.getAttribute('aria-label') || '')) + '').trim())) { marked = true; break; }
+    }
+    if (!marked && element.querySelectorAll) {
+        const nodes = element.querySelectorAll('span,small,em,strong,b,label,div');
+        for (let index = 0; index < nodes.length && index < 10; index++) {
+            if (nodes[index].children.length > 2) continue;
+            if (AD_BADGE.test(textOf(nodes[index], 30).trim())) { marked = true; break; }
+        }
+    }
+    if (runCache) {
+        if (!runCache.ads) runCache.ads = new WeakMap();
+        runCache.ads.set(element, marked);
+    }
+    return marked;
+};
 const adLike = (url, card, anchor, extraText) => {
     if (!url || !sameHost(url.hostname) || AD_PATH.test(url.pathname)) return true;
-    const rel = (anchor.getAttribute('rel') || '').toLowerCase();
+    const rel = ((anchor && anchor.getAttribute('rel')) || '').toLowerCase();
     if (/(^|\s)sponsored(\s|$)/.test(rel)) return true;
-    const label = (anchor.getAttribute('aria-label') || '') + ' ' + (anchor.getAttribute('title') || '');
-    if (/реклама|промобаннер|advertis|promo|sponsored|banner|please\s+support|support\s+link|поддержите|поддержать проект/i.test(
-        label + ' ' + (extraText || '') + ' ' + textOf(anchor, 200) + ' ' + textOf(card, 200))) return true;
-    return !!(card.getAttribute && (card.getAttribute('data-ad') !== null ||
-        card.getAttribute('data-advertisement') !== null));
+    if (adMarked(card) || adMarked(anchor)) return true;
+    const declared = ((anchor && (anchor.getAttribute('aria-label') || anchor.getAttribute('title'))) || '') + ' ' +
+        ((card && (card.getAttribute('aria-label') || card.getAttribute('title'))) || '');
+    if (/реклама|advertis|sponsored|promoted|рекламн|промобаннер/i.test(declared)) return true;
+    return false;
 };
 const navigationLike = (url, card, label) => !!url && ((url.pathname === location.pathname &&
     url.search === location.search) || (NAV_PATH.test(url.pathname + url.search) && !POST_ID_PATH.test(url.pathname)) ||
@@ -620,6 +664,10 @@ const structuralItem = member => {
     const {card, anchor, type, credible, repeated} = member;
     const poster = window.UVDiscoveryCore.posterFor(member);
     const title = titleFor(card, anchor);
+    if (title && type.kind === 'CATALOG') {
+        const clean = cleanLabel(title.title);
+        if (clean) title.title = clean;
+    }
     const duration = secondsText(textOf(card, 1000));
     const description = descriptionFor(card);
     const sources = {};
@@ -669,9 +717,25 @@ const cardCandidate = (element, grids, seenCards) => {
     if (element.tagName !== 'A' || !element.hasAttribute('href')) return null;
     const linked = linkable(element);
     if (!linked) return null;
+    if (api.chrome(element)) return null;
+    // Model, channel and performer links inside a video card are catalogues of their own.
+    const catalog = api.catalogHint && api.catalogHint(element, linked.parsed, textOf(element, 160));
+    if (catalog) {
+        if (!displayed(element)) return null;
+        const secondary = secondaryOfVideoCard(element, linked.parsed, grids);
+        const type = api.classify(element, {url: linked.parsed});
+        if (!type || type.kind !== 'CATALOG') return null;
+        let card = element;
+        if (!cleanLabel(textOf(element, 160))) {
+            const holder = closest(element, 'article,[data-catalog],.catalog-card,.model-card,.channel-card,.category-card');
+            if (holder && holder !== element && !hasVideoAnchor(holder)) card = holder;
+        }
+        seenCards?.add(card);
+        return {card: card, anchor: element, pageUrl: linked.url, credible: true, repeated: false,
+            type, secondary, catalogLink: true};
+    }
     // Cheap rejections first: side links inside a video card and site chrome never become cards.
     if (secondaryOfVideoCard(element, linked.parsed, grids)) return null;
-    if (api.chrome(element)) return null;
     const known = api.explicitCard(element);
     const member = known && seenCards ? cardMember(element, known, grids) : null;
     if (member && seenCards.has(member)) return null;
@@ -724,9 +788,9 @@ function* structuralItems(root) {
     }
 }
 const core = window.UVDiscoveryCore = window.UVDiscoveryCore || {};
-Object.assign(core, {LIMITS, AD_PATH, NAV_PATH, SEARCH_PATH, SEARCH_QUERY, PAGE_LINK, SOCIAL_HOST, NAV_TEXT, ACTION_TEXT,
+Object.assign(core, {LIMITS, AD_PATH, NAV_PATH, SEARCH_PATH, SEARCH_QUERY, PAGE_LINK, PROFILE_PATH, SOCIAL_HOST, NAV_TEXT, ACTION_TEXT,
     clock, beginCache, endCache, readOptions, resolve, canonical, sameHost, videoLike, searchUrl, textOf, titleFor, closest, displayed,
-    imageUrl, walk, locator, makeItem, kindFor, secondsIso, adLike, navigationLike, visibleTitle, usableTitle,
+    imageUrl, walk, locator, makeItem, kindFor, secondsIso, adLike, adMarked, navigationLike, visibleTitle, usableTitle,
     chrome, siteFooter, chromeMenu, cleanLabel, isGrid, cardCandidate, structuralItem, structuralItems});
 window.UVDiscovery = window.UVDiscovery || {};
 }
