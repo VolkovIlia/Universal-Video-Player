@@ -324,6 +324,11 @@ final class Sites {
         }
     }
 
+    /** 18+ content: a known adult site or one of the viewer's adult channels. */
+    static boolean adult(String url) {
+        return adultSite(url) || ChannelSites.isAdult(url);
+    }
+
     /** Whether this address is an 18+ site (an adult-marked site, or one typed in on the 18+ tab), by address or host. */
     static boolean adultSite(String url) {
         if (url == null || url.isEmpty()) return false;
@@ -348,7 +353,7 @@ final class Sites {
         java.util.Set<String> seen = new java.util.HashSet<>();
         for (List<Site> list : load().values()) for (Site s : list) if ((!s.adult || adult) && seen.add(s.url)) out.add(s);
         for (List<Site> list : languages().values()) for (Site s : list) if ((!s.adult || adult) && seen.add(s.url)) out.add(s);
-        for (Site s : favorites()) if (seen.add(s.url)) out.add(s);
+        for (Site s : favorites()) if ((!s.adult || adult) && (!ChannelSites.isAdult(s.url) || adult) && seen.add(s.url)) out.add(s);
         if (adult) for (Site s : adultCustom()) if (seen.add(s.url)) out.add(s);   // your Adult Sites, while 18+ shows
         return out;
     }

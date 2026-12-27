@@ -2724,6 +2724,28 @@ public class Home extends Activity {
         secBox.addView(settingRow(R.drawable.ic_info, App.t(R.string.home_warp_log), App.t(R.string.home_warp_log_help), null, v -> warpLog()));
 
         section(App.t(R.string.home_your_data), R.drawable.ic_delete);
+        TextView adultValue = new TextView(this);
+        secBox.addView(settingRow(R.drawable.ic_block, App.t(R.string.home_adult_heading), App.t(R.string.home_adult_help), adultValue, v -> {
+            if (Iptv.adultShown()) {
+                App.prefs.edit().putBoolean("adultPerm", false).putBoolean("adult", false).apply();
+                refreshNav();
+                rebuild();
+                toast(App.t(R.string.home_adult_hidden_toast));
+            } else confirm(App.t(R.string.home_adult_show_title), App.t(R.string.home_adult_show_msg), App.t(R.string.home_adult_show), () -> {
+                App.prefs.edit().putBoolean("adultPerm", true).putBoolean("adult", false).apply();
+                refreshNav();
+                build();
+            });
+        }));
+        boolean adultVisible = Iptv.adultShown();
+        adultValue.setText(App.t(adultVisible ? R.string.home_adult_shown : R.string.home_adult_hidden));
+        adultValue.setTextColor(adultVisible ? GREEN : MUTED);
+        TextView adultSitesValue = new TextView(this);
+        int adultMarked = ChannelSites.markedCount();
+        secBox.addView(settingRow(R.drawable.ic_language, App.t(R.string.home_adult_sites_title),
+            App.t(R.string.home_adult_sites_help), adultSitesValue, v -> adultSitesDialog()));
+        adultSitesValue.setText(App.t(R.string.home_adult_sites_count, adultMarked));
+        adultSitesValue.setTextColor(adultMarked > 0 ? GREEN : MUTED);
         List<Sites.Site> favs = Sites.favorites();
         secBox.addView(settingRow(R.drawable.ic_heart, App.t(R.string.home_clear_favorites), App.t(favs.size() == 1 ? R.string.home_sites_one : R.string.home_sites_many, favs.size()), null, v -> confirmClearFavorites(favs.size())));
         int seen = History.list().size();
@@ -3566,9 +3588,100 @@ public class Home extends Activity {
         java.util.Set<String> matchHosts = new java.util.HashSet<>();
         for (Events.Event e : live) for (String[] l : e.links) matchHosts.add(Sites.hostOf(l[1]));
         List<History.Entry> history = History.list();
+        boolean showAdult = Iptv.adultShown();
         // a host a match links to counts only when it is no general streaming site (its films stay)
-        history.removeIf(e -> e.siteUrl != null && (Sites.live(e.siteUrl) || Sites.adultSite(e.siteUrl) || matchHosts.contains(Sites.hostOf(e.siteUrl)) && !Sites.general(e.siteUrl)));   // 18+ sites: never on Home
+        history.removeIf(e -> e.siteUrl != null && (Sites.live(e.siteUrl) ||
+            !showAdult && Sites.adult(e.siteUrl) ||
+            matchHosts.contains(Sites.hostOf(e.siteUrl)) && !Sites.general(e.siteUrl)));
         return history;
+    }
+
+    /** Settings, Your data, 18+ sites: mark or unmark the channels already added as 18+ (white focus ring on every row). */
+    void adultSitesDialog() {
+        final LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(18), dp(8), dp(18), dp(4));
+        final int[] wanted = {0};
+        final Runnable[] refill = new Runnable[1];
+        refill[0] = () -> {
+            box.removeAllViews();
+            List<String> urls = ChannelSites.managedUrls();
+            for (int i = 0; i < urls.size(); i++) {
+                final String url = urls.get(i);
+                final int index = i;
+                String host = Sites.hostOf(url);
+                if (host == null || host.isEmpty()) host = url.replaceFirst("^https?://", "").replaceAll("/$", "");
+                boolean marked = ChannelSites.isAdult(url);
+                LinearLayout row = new LinearLayout(this);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                row.setGravity(Gravity.CENTER_VERTICAL);
+                row.setPadding(u(14, 12), dp(13), u(14, 12), dp(13));
+                row.setBackground(rounded(CARD, dp(12)));
+                row.setContentDescription(host);
+                row.addView(text(host, sp(16, 15), TEXT, true), new LinearLayout.LayoutParams(0, -2, 1));
+                row.addView(text(App.t(marked ? R.string.home_adult_site_marked : R.string.home_adult_site_plain),
+                    sp(13, 12), marked ? GREEN : MUTED, true));
+                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
+                lp.bottomMargin = dp(8);
+                row.setLayoutParams(lp);
+                focusable(row, dp(12));
+                row.setOnClickListener(v -> {
+                    if (ChannelSites.isAdult(url)) {
+                        ChannelSites.unmarkAdult(url);
+                        toast(App.t(R.string.channel_adult_unmarked));
+                    } else {
+                        ChannelSites.markAdult(url);
+                        toast(App.t(R.string.channel_adult_marked));
+                    }
+                    wanted[0] = index;
+                    refill[0].run();
+                });
+                box.addView(row);
+            }
+            if (urls.isEmpty()) {
+                TextView none = text(App.t(R.string.home_adult_sites_none), sp(14, 13), MUTED, false);
+                none.setPadding(dp(2), dp(12), dp(2), dp(12));
+                box.addView(none);
+            }
+            TextView add = text(App.t(R.string.home_adult_sites_add), sp(15, 14), TEXT, true);
+            add.setGravity(Gravity.CENTER);
+            add.setPadding(u(16, 14), dp(12), u(16, 14), dp(12));
+            add.setBackground(rounded(CARD_HI, dp(12)));
+            focusable(add, dp(12));
+            LinearLayout.LayoutParams alp = new LinearLayout.LayoutParams(-1, -2);
+            alp.topMargin = dp(4);
+            add.setLayoutParams(alp);
+            add.setOnClickListener(v -> {
+                EditText in = WebActivity.field(this, App.t(R.string.home_adult_sites_add_hint),
+                    InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+                new AlertDialog.Builder(this).setTitle(App.t(R.string.home_adult_sites_add_title))
+                    .setView(WebActivity.box(this, in))
+                    .setPositiveButton(App.t(R.string.home_add), (d, w) -> {
+                        String value = in.getText().toString().trim();
+                        if (SiteAddress.normalize(value) == null) return;
+                        ChannelSites.markAdult(value);
+                        toast(App.t(R.string.channel_adult_marked));
+                        refill[0].run();
+                    }).setNegativeButton(android.R.string.cancel, null).show();
+            });
+            box.addView(add);
+            int count = urls.size();
+            View target = count == 0 ? add : box.getChildAt(Math.max(0, Math.min(wanted[0], count - 1)));
+            if (target != null) target.post(() -> {
+                if (App.tv) target.requestFocusFromTouch(); else target.requestFocus();
+            });
+        };
+        ScrollView scroll = new ScrollView(this);
+        scroll.setVerticalScrollBarEnabled(false);
+        scroll.addView(box);
+        AlertDialog dialog = new AlertDialog.Builder(this)
+            .setTitle(App.t(R.string.home_adult_sites_title))
+            .setView(scroll)
+            .setPositiveButton(App.t(R.string.home_adult_sites_done), null)
+            .create();
+        dialog.setOnDismissListener(d -> rebuild());
+        dialog.show();
+        refill[0].run();
     }
 
     View historyCard(History.Entry e) {
@@ -3619,20 +3732,34 @@ public class Home extends Activity {
 
         card.setBackground(rounded(colorFor(e.site), dp(12)));
         card.setClipToOutline(true);
-        card.setTag("h" + e.url);
+        card.setTag(e.channelItem ? "ch:" + e.siteUrl + " " + e.url : "h" + e.url);
         focusable(card, dp(12));
         // The title's page: Resume where it was left, Restart, or another site. A card never matched to the catalog: its page, as before
-        card.setOnClickListener(v -> catalogTitle(e, true));
+        card.setOnClickListener(v -> {
+            if (e.channelItem) startActivity(channelItemIntent(e));
+            else catalogTitle(e, true);
+        });
         onHold(card, v -> {
             new AlertDialog.Builder(this).setTitle(e.title)
                 .setItems(new String[]{App.t(R.string.home_open_site_home, e.site), App.t(R.string.home_remove_continue)}, (d, i) -> {
-                    if (i == 0) startActivity(WebActivity.open(this, e.site, e.siteUrl, e.siteUrl));
-                    else { History.remove(e); build(); }
+                    if (i == 0) {
+                        if (e.channelItem) startActivity(new Intent(this, ChannelActivity.class).putExtra("site", e.siteUrl));
+                        else startActivity(WebActivity.open(this, e.site, e.siteUrl, e.siteUrl));
+                    } else { History.remove(e); build(); }
                 }).show();
             return true;
         });
         if (firstCard == null) firstCard = card;
         return card;
+    }
+
+    /** A channel video card in Continue watching or Search: opens the channel on that video, resuming where it was left. */
+    Intent channelItemIntent(History.Entry e) {
+        return new Intent(this, ChannelActivity.class)
+            .putExtra("site", e.siteUrl)
+            .putExtra("siteOpenItem", e.url)
+            .putExtra("siteOpenTitle", e.title)
+            .putExtra("siteOpenPoster", e.image);
     }
 
     /**
@@ -3804,7 +3931,24 @@ public class Home extends Activity {
         card.setLayoutParams(cardParams(cardW, cardH));
         card.setBackground(rounded(CARD, dp(14)));
         focusable(card, dp(14));
+        card.setTag("h" + url);
         card.setOnClickListener(v -> startActivity(new Intent(this, ChannelActivity.class).putExtra("site", url)));
+        // Hold OK (or press Menu / long-press): mark 18+ or remove the channel from the recent row
+        onHold(card, v -> {
+            List<String> items = new ArrayList<>();
+            List<Runnable> actions = new ArrayList<>();
+            boolean adult = ChannelSites.isAdult(url);
+            items.add(App.t(adult ? R.string.channel_unmark_adult : R.string.channel_mark_adult));
+            actions.add(() -> {
+                if (adult) ChannelSites.unmarkAdult(url); else ChannelSites.markAdult(url);
+                toast(App.t(adult ? R.string.channel_adult_unmarked : R.string.channel_adult_marked));
+                build();
+            });
+            items.add(App.t(R.string.home_remove));
+            actions.add(() -> { ChannelSites.forget(url); build(); });
+            new AlertDialog.Builder(this).setTitle(label).setItems(items.toArray(new String[0]), (d, i) -> actions.get(i).run()).show();
+            return true;
+        });
         if (firstCard == null) firstCard = card;
         return card;
     }

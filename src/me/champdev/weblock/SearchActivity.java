@@ -313,7 +313,8 @@ public class SearchActivity extends Home {
         }
 
         List<History.Entry> seen = new ArrayList<>();
-        for (History.Entry e : History.list()) if (matches(e.title + " " + e.site + " " + e.episode, words)) seen.add(e);
+        boolean showAdult = Iptv.adultShown();
+        for (History.Entry e : History.list()) if ((showAdult || !Sites.adult(e.siteUrl)) && matches(e.title + " " + e.site + " " + e.episode, words)) seen.add(e);
 
         String q = query.trim();
         boolean here = hits != null && hits.q.equals(q) && hits.adult == Iptv.adultShown();

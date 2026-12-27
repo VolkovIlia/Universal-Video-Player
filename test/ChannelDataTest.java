@@ -88,10 +88,12 @@ public class ChannelDataTest {
         JSONObject gated = new JSONObject().put("url", "https://fixture.test/").put("unavailable", "AGE")
             .put("items", new JSONArray().put(item("a", "Hidden video", "https://fixture.test/watch/a", strong)));
         ChannelData.Scan blocked = ChannelData.parseScan(gated.toString()).value;
-        check("visible gate is exposed", blocked.unavailable, "Сайт требует подтверждения возраста");
+        check("visible gate is exposed", blocked.unavailable, "AGE");
         check("blocked scan does not expose cards", blocked.items.size(), 0);
-        check("HTTP 403 explains access denial", ChannelAccess.http(403), "Сайт запретил доступ (HTTP 403)");
-        check("ordinary not found is not an access wall", ChannelAccess.http(404), null);
+        check("blocked pages keep their signal", ChannelAccess.barrier("BLOCKED"), "BLOCKED");
+        check("unknown gates are dropped", ChannelAccess.barrier("SOMETHING"), null);
+        check("HTTP 403 explains access denial", ChannelAccess.httpBlocked(403), true);
+        check("ordinary not found is not an access wall", ChannelAccess.httpBlocked(404), false);
 
         ChannelData.Result<ChannelData.Scan> external = ChannelData.parseScan(scan(
             item("keep", "Keep", "https://fixture.test/watch/keep", strong),

@@ -33,7 +33,7 @@ final class ChannelScripts {
 
     String scan(String cursor) {
         String token = cursor == null ? "null" : JSONObject.quote(cursor);
-        return (cursor == null ? scan : "") + ";(function(){try{return JSON.stringify(UVDiscovery.scan({cursor:" + token
+        return (cursor == null ? scan : "") + ";(function(){try{return JSON.stringify(UVDiscovery.scanBatch({cursor:" + token
             + ",scope:'listing'}));}catch(e){return JSON.stringify({url:location.href,items:[],errors:[String(e)]});}})()";
     }
 
@@ -52,6 +52,16 @@ final class ChannelScripts {
     String observeState() { return "window.UVInteraction&&JSON.stringify(UVInteraction.state())"; }
 
     String documentType() { return documentType; }
+
+    /** Reads the page's own adult rating (meta rating=adult, RTA label); "adult" or "". */
+    String adultMark() {
+        return "(function(){try{var m=document.querySelector('meta[name=rating i],meta[name=RTA i]');" +
+            "var v=m?(m.getAttribute('content')||''):'';" +
+            "if(/(?:^|\\b)adult(?:\\b|$)|RTA-5042-1996-1400-1577-RTA/i.test(v))return 'adult';" +
+            "var h=document.documentElement?document.documentElement.innerHTML:'';" +
+            "return h.indexOf('RTA-5042-1996-1400-1577-RTA')>=0?'adult':'';" +
+            "}catch(e){return '';}})()";
+    }
 
     String access() { return access; }
 
@@ -133,18 +143,20 @@ final class ChannelScripts {
             "?HTMLTextAreaElement.prototype:HTMLInputElement.prototype;" +
             "var setter=Object.getOwnPropertyDescriptor(proto,'value');" +
             "if(setter&&setter.set){setter.set.call(el,value);}else{el.value=value;}" +
+            "el.focus&&el.focus();" +
             "el.dispatchEvent(new Event('input',{bubbles:true}));" +
             "el.dispatchEvent(new Event('change',{bubbles:true}));" +
             "if(el.form){var form=el.form;" +
             "var submitter=Array.from(form.elements).find(function(e){" +
             "return visible(e)&&(e.type==='submit'||e.type==='image');});" +
             "if(submitter)form.requestSubmit(submitter);else form.requestSubmit();" +
-            "}else{var scope=el.closest('[role=search],.search-form');" +
-            "var btn=scope&&Array.from(scope.querySelectorAll('button[type=submit],input[type=submit]'))" +
-            ".find(visible);" +
-            "if(btn&&btn!==el){btn.click();}else{" +
+            "}else{var scope=el.closest('form,[role=search],.search-form,.search-bar,.searchbar,.search-box,[class*=search i]');" +
+            "var btn=scope&&Array.from(scope.querySelectorAll('button[type=submit],input[type=submit],a[onclick],a.button,button[type=button]'))" +
+            ".find(function(b){return b!==el&&visible(b);});" +
+            "if(btn){btn.click();}else{" +
             "var enter={key:'Enter',code:'Enter',keyCode:13,which:13,bubbles:true,cancelable:true};" +
             "el.dispatchEvent(new KeyboardEvent('keydown',enter));" +
+            "el.dispatchEvent(new KeyboardEvent('keypress',enter));" +
             "el.dispatchEvent(new KeyboardEvent('keyup',enter));}}";
     }
 

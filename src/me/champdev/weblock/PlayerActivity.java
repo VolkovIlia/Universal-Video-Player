@@ -90,6 +90,8 @@ public class PlayerActivity extends Activity {
     SeekBar seek;
     View controls;
     String base;
+    boolean channelItem;   // a video opened from a site channel: its own page in History, not a browser title
+    History.Entry channelPage;
     ProxySelector previousProxy;
     boolean dragging;
     long pending = -1; // where the last seek key press is heading; the real seek happens once the key rests
@@ -170,6 +172,9 @@ public class PlayerActivity extends Activity {
 
     @Override protected void attachBaseContext(android.content.Context base) { super.attachBaseContext(App.language(base)); }
 
+    /** A channel player does not own the browser page that might still be open underneath it. */
+    WebActivity browserPage() { return channelItem ? null : WebActivity.active; }
+
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
         current = this;
@@ -184,6 +189,17 @@ public class PlayerActivity extends Activity {
             : Sniffer.path(url).endsWith(".mp4") ? androidx.media3.common.MimeTypes.VIDEO_MP4
             : androidx.media3.common.MimeTypes.APPLICATION_M3U8;
         directQualities = QualityOption.parse(getIntent().getStringExtra("qualities"));
+        Intent channelIntent = getIntent();
+        channelItem = channelIntent.getBooleanExtra("channelItem", false);
+        if (channelItem) {
+            channelPage = History.channel(History.list(), channelIntent.getStringExtra("site"), channelIntent.getStringExtra("siteUrl"),
+                channelIntent.getStringExtra("pageUrl"), channelIntent.getStringExtra("pageTitle"), channelIntent.getStringExtra("image"));
+            if (channelPage != null) {
+                String media = SiteAddress.normalize(url);
+                if (channelPage.url.equals(media) || channelPage.siteUrl.equals(media)) channelPage = null;
+                else if (channelPage.image.equals(media)) channelPage.image = "";
+            }
+        }
         base = Sniffer.path(url);
         Subs.delayMs = 0;   // timing belongs to one video
         // The manifest says fullUser: a phone opens the player the way it is held (no landscape flash), a TV is landscape anyway.
@@ -584,11 +600,13 @@ public class PlayerActivity extends Activity {
         title.setEllipsize(android.text.TextUtils.TruncateAt.END);
         // A page's title carries the site name ("Game of Thrones | SiteName"): show just the title
         String shown = getIntent().getStringExtra("title");
-        if (getIntent().hasExtra("pageTitle")) {
+        if (channelPage != null) {
+            shown = channelPage.title;
+        } else if (getIntent().hasExtra("pageTitle")) {
             String clean = History.cleanTitle(String.valueOf(getIntent().getStringExtra("pageTitle")), String.valueOf(getIntent().getStringExtra("site")));
             if (!clean.isEmpty()) shown = clean;
             // The show's own name when the page came from the catalog (a page title may be just the site's name)
-            WebActivity pg = WebActivity.active;
+            WebActivity pg = browserPage();
             if (pg != null && pg.show != null && !pg.show.name.isEmpty() && !pg.show.name.equals("null")) shown = pg.show.name;
         }
         title.setText(shown);
@@ -1110,7 +1128,7 @@ public class PlayerActivity extends Activity {
     void refreshChips() {
         if (player == null) return;
         Tracks t = player.getCurrentTracks();
-        WebActivity page = WebActivity.active;
+        WebActivity page = browserPage();
         String cur = "";
         if (page != null) for (String[] v : page.servers.values()) if (!v[1].isEmpty()) cur = v[0];
         show(chipServers, page != null && !page.servers.isEmpty(), cur.isEmpty() ? App.t(R.string.player_servers) : App.t(R.string.player_servers_now, cur));
@@ -1426,13 +1444,16 @@ public class PlayerActivity extends Activity {
         player.addAnalyticsListener(stats);
         player.addListener(new Player.Listener() {
             @Override public void onPlaybackStateChanged(int s) {
-                if (s == Player.STATE_READY && readyAt == 0 && !getIntent().hasExtra("mime")) WebActivity.pageOnly(streamUrl, false);   // it plays here after all
-                if (s == Player.STATE_READY && readyAt == 0 && !getIntent().hasExtra("mime") && !player.isCurrentMediaItemLive()) {   // a site's film or episode: it counts for that site (the title page lists the sites you use first)
+                if (s == Player.STATE_READY && readyAt == 0 && !getIntent().hasExtra("mime") && !channelItem) WebActivity.pageOnly(streamUrl, false);   // it plays here after all
+                if (s == Player.STATE_READY && readyAt == 0 && !getIntent().hasExtra("mime") && !channelItem && !player.isCurrentMediaItemLive()) {   // a site's film or episode: it counts for that site (the title page lists the sites you use first)
                     Intent in = getIntent();
                     String named = in.getStringExtra("name");
                     Sites.played(in.getStringExtra("siteUrl"), History.same(named != null && !named.isEmpty() && !named.equals("null") ? named : History.titleOf(String.valueOf(in.getStringExtra("pageTitle")), String.valueOf(in.getStringExtra("site")))));
                 }
-                if (s == Player.STATE_READY && readyAt == 0) readyAt = SystemClock.elapsedRealtime();
+                if (s == Player.STATE_READY && readyAt == 0) {
+                    readyAt = SystemClock.elapsedRealtime();
+                    if (channelItem) savePosition();
+                }
                 spinner.setVisibility(s == Player.STATE_BUFFERING ? View.VISIBLE : View.GONE);
                 App.main.removeCallbacks(speedTick);
                 speedAt = olderAt = 0;
@@ -1447,7 +1468,7 @@ public class PlayerActivity extends Activity {
                         finish();
                         return;
                     }
-                    resume.remove(base);
+                    if (channelItem) savePosition(); else resume.remove(base);
                     scrobble("stop");
                     int[] n = episodeStep(1);
                     if (n != null && !inPip) playEpisode(n[0], n[1]); else if (!inPip) finish();   // a series goes on with the next episode
@@ -1541,8 +1562,12 @@ public class PlayerActivity extends Activity {
         // (Continue watching), else where this very stream was left
         Long at = null;
         if (!getIntent().hasExtra("mime") && !getIntent().getBooleanExtra("fromStart", false)) {   // Restart on the title page: from the beginning
-            long saved = History.position(getIntent().getStringExtra("site"), getIntent().getStringExtra("pageTitle"), getIntent().getStringExtra("pageUrl"));
-            if (saved > 0) at = saved;
+            if (channelItem) {
+                if (channelPage != null) at = channelPage.pos;
+            } else {
+                long saved = History.position(getIntent().getStringExtra("site"), getIntent().getStringExtra("pageTitle"), getIntent().getStringExtra("pageUrl"));
+                if (saved > 0) at = saved;
+            }
         }
         if (at == null && !getIntent().getBooleanExtra("fromStart", false)) at = resume.get(base);
         if (carryMs > 0 && SystemClock.elapsedRealtime() - carryAt < 45000) at = carryMs;
@@ -1550,8 +1575,9 @@ public class PlayerActivity extends Activity {
         if (qualityAt > 0) { at = qualityAt; qualityAt = 0; }
         if (getIntent().hasExtra("castAt")) at = getIntent().getLongExtra("castAt", 0);   // sent from a phone: carry on where it was
         startedAt = at == null ? 0 : at;
-        if (at != null && at > 10000) say(App.t(R.string.player_resumed_at, clock(at)));
-        if (at != null && at > 10000) player.setMediaItem(item.build(), at); else player.setMediaItem(item.build());
+        long resumeFrom = channelItem ? 0 : 10000;
+        if (startedAt > resumeFrom) say(App.t(R.string.player_resumed_at, clock(startedAt)));
+        if (startedAt > resumeFrom) player.setMediaItem(item.build(), startedAt); else player.setMediaItem(item.build());
         player.prepare();
         player.play();
     }
@@ -2097,7 +2123,7 @@ public class PlayerActivity extends Activity {
 
     // The page's own server list, read from the page when the stream started
     void pickServer() {
-        WebActivity page = WebActivity.active;
+        WebActivity page = browserPage();
         if (page == null) { pickFromPage(null, App.t(R.string.player_servers), App.t(R.string.player_no_servers)); return; }
         pickFromPage(page.servers, App.t(R.string.player_servers), App.t(R.string.player_no_servers));
     }
@@ -2105,7 +2131,7 @@ public class PlayerActivity extends Activity {
     // Quality: the stream's own choices if it has several, else the page's quality list (a page that serves one playlist per quality)
     void pickQuality() {
         if (!directQualities.isEmpty()) { pickDirectQuality(); return; }
-        WebActivity page = WebActivity.active;
+        WebActivity page = browserPage();
         if (page != null && !page.qualities.isEmpty() && countVideo(player.getCurrentTracks()) <= 1) pickFromPage(byHeight(page.qualities), App.t(R.string.player_quality), App.t(R.string.player_no_quality));
         else pickVideo(player.getCurrentTracks());
     }
@@ -2146,7 +2172,7 @@ public class PlayerActivity extends Activity {
     }
 
     void pickFromPage(Map<String, String[]> list, String title, String none) {
-        WebActivity page = WebActivity.active;
+        WebActivity page = browserPage();
         if (page == null || list == null || list.isEmpty()) { say(none); return; }
         List<String> keys = new ArrayList<>(list.keySet()), labels = new ArrayList<>();
         for (String k : keys) labels.add(list.get(k)[0] + (list.get(k)[1].isEmpty() ? "" : "  \u2713"));
@@ -2264,7 +2290,7 @@ public class PlayerActivity extends Activity {
                 String lang = langs.get(i).equals("und") ? "" : langs.get(i), called = lang.isEmpty() ? plain.get(i) : new Locale(lang).getDisplayLanguage(Locale.ENGLISH);
                 if (!lang.isEmpty()) App.prefs.edit().putString("audioLang", lang).apply();
                 keepAudio(called, lang);
-                if (WebActivity.active != null) WebActivity.active.trackPicked(called);
+                if (browserPage() != null) browserPage().trackPicked(called);
             }
         });
     }
@@ -2469,7 +2495,7 @@ public class PlayerActivity extends Activity {
             acts.add(() -> { player.seekTo(0); player.play(); say(App.t(R.string.player_from_start)); });
             icons.add(R.drawable.ic_p_restart);
         }
-        if (!getIntent().hasExtra("mime") && getIntent().hasExtra("pageUrl") && WebActivity.active != null) {   // came from a site's page
+        if (!getIntent().hasExtra("mime") && getIntent().hasExtra("pageUrl") && browserPage() != null) {   // came from a site's page
             labels.add(App.t(R.string.player_site_player));
             acts.add(() -> {
                 WebActivity.setPlayerMode("off");
@@ -2504,7 +2530,7 @@ public class PlayerActivity extends Activity {
             for (Catalog.Episode e : seriesInfo.episodes) if (e.season == pe[0] && e.number == pe[1]) epTitle = e.title;
             return show + " - " + ep + (epTitle.isEmpty() ? "" : " - " + epTitle);
         }
-        WebActivity page = WebActivity.active;
+        WebActivity page = browserPage();
         String year = page != null && page.show != null ? String.valueOf(page.show.year) : "";
         return show + (year.matches("\\d{4}.*") ? " (" + year.substring(0, 4) + ")" : "");
     }
@@ -2554,7 +2580,7 @@ public class PlayerActivity extends Activity {
 
     /** Where the intro, recap and credits are (TheIntroDB, AniSkip), once the title is known. */
     void loadSkips() {
-        WebActivity page = WebActivity.active;
+        WebActivity page = browserPage();
         Catalog.Title t = seriesInfo != null ? seriesInfo : page != null ? page.show : null;
         if (t == null || skipsAsked || !getIntent().hasExtra("pageTitle")) return;
         int[] pe = pageEpisode();
@@ -2626,7 +2652,7 @@ public class PlayerActivity extends Activity {
 
     /** The series playing, with its episodes: the page's (opened from the catalog), else looked up by the page's title. Once, in the background. */
     void loadSeries() {
-        WebActivity page = WebActivity.active;
+        WebActivity page = browserPage();
         if (page == null || seriesInfo != null || !getIntent().hasExtra("pageTitle")) return;
         Catalog.Title known = page.show;
         if (known != null && !known.series()) return;
@@ -2668,7 +2694,7 @@ public class PlayerActivity extends Activity {
 
     /** Leave the player and let the page open that episode (WebActivity.openEpisode); its stream comes back here. */
     void playEpisode(int season, int episode) {
-        WebActivity page = WebActivity.active;
+        WebActivity page = browserPage();
         if (page == null) { finish(); return; }
         page.pendingEpisode = new int[]{season, episode};
         Toast.makeText(this, App.t(R.string.player_season_episode, season, episode), Toast.LENGTH_SHORT).show();
@@ -2734,7 +2760,7 @@ public class PlayerActivity extends Activity {
     /** Sub / Dub: the page's own choice (a dropdown or toggle that frame.js found: label -> its key), else Sub and Dub by the site's address (key ""). */
     Map<String, String> subDub() {
         Map<String, String> out = new java.util.LinkedHashMap<>();
-        WebActivity page = WebActivity.active;
+        WebActivity page = browserPage();
         if (page == null) return out;
         if (page.audios.size() >= 2) for (Map.Entry<String, String[]> e : page.audios.entrySet()) out.put(e.getValue()[0], e.getKey());
         else if (page.show != null && page.show.anime && Sites.hasAudioLink(page.siteUrl) && pageEpisode() != null) {
@@ -2760,7 +2786,7 @@ public class PlayerActivity extends Activity {
 
     /** Sub / Dub is for anime: the title is anime, or (a site opened on its own) the site is in the Anime row. */
     boolean animePage() {
-        WebActivity page = WebActivity.active;
+        WebActivity page = browserPage();
         if (page == null) return false;
         if (page.show != null) return page.show.anime;
         List<Sites.Site> row = Sites.load().get(Cats.ANIME);
@@ -2769,7 +2795,7 @@ public class PlayerActivity extends Activity {
 
     /** The Sub / Dub (or language) playing: the page's selected one, else the one picked for this site before, else Sub (anime) or the page's first. */
     String subDubNow() {
-        WebActivity page = WebActivity.active;
+        WebActivity page = browserPage();
         if (page == null) return "";
         for (String[] v : page.audios.values()) if (!v[1].isEmpty()) return v[0];
         String want = App.prefs.getString("siteAudio:" + page.siteKey(), "");
@@ -2794,7 +2820,7 @@ public class PlayerActivity extends Activity {
     }
 
     void switchSubDub(String label, String key) {
-        WebActivity page = WebActivity.active;
+        WebActivity page = browserPage();
         if (page == null) return;
         page.rememberAudio(label);
         keepAudio(label, "");
@@ -2832,7 +2858,8 @@ public class PlayerActivity extends Activity {
     /** The files in one language for what is playing go to `then` (main thread) when there are any; `loud` says why when there are none. */
     void findSubs(String lang, java.util.function.Consumer<List<Subs.Sub>> then, boolean loud) {
         Intent in = getIntent();
-        String imdb = in.getStringExtra("imdb"), title = History.cleanTitle(String.valueOf(in.getStringExtra("pageTitle")), String.valueOf(in.getStringExtra("site")));
+        String imdb = in.getStringExtra("imdb"), title = channelPage != null ? channelPage.title
+            : History.cleanTitle(String.valueOf(in.getStringExtra("pageTitle")), String.valueOf(in.getStringExtra("site")));
         // The page's own URL/title say which episode is playing (the site may have moved on from the one picked in the catalog)
         int[] pe = pageEpisode();
         final int s = pe == null ? 0 : Math.max(1, pe[0]), e = pe == null ? 0 : pe[1];
@@ -2863,6 +2890,10 @@ public class PlayerActivity extends Activity {
     List<String> subKeys(boolean older) {
         Intent in = getIntent();
         List<String> keys = new ArrayList<>();
+        if (channelItem) {
+            if (channelPage != null) keys.add("ch:" + channelPage.siteUrl + " " + channelPage.url);
+            return keys;
+        }
         int[] pe = pageEpisode();
         if (pe == null && in.getBooleanExtra("series", false)) return keys;
         String tail = pe == null ? "" : ":" + pe[0] + ":" + pe[1], site = String.valueOf(in.getStringExtra("site")), raw = String.valueOf(in.getStringExtra("pageTitle"));
@@ -3386,6 +3417,13 @@ public class PlayerActivity extends Activity {
         if (player == null) return;
         long dur = player.getDuration(), pos = player.getCurrentPosition();
         if (pos < 10000 && startedAt > 10000) return;
+        if (channelItem) {
+            if (channelPage == null || readyAt == 0 || player.isCurrentMediaItemLive()) return;
+            List<History.Entry> history = History.list();
+            History.updateChannel(history, channelPage, pos, dur > 0 ? dur : channelPage.dur);
+            History.save(history);
+            return;
+        }
         if (dur != C.TIME_UNSET && !player.isCurrentMediaItemLive() && pos < dur - 30000) resume.put(base, pos); else resume.remove(base);
         if (dur != C.TIME_UNSET && dur > 0 && !player.isCurrentMediaItemLive() && !getIntent().hasExtra("mime") && !getIntent().getBooleanExtra("live", false)) {
             Intent in = getIntent();
@@ -3418,7 +3456,7 @@ public class PlayerActivity extends Activity {
         double percent = player.getPlaybackState() == Player.STATE_ENDED ? 100 : player.getCurrentPosition() * 100.0 / dur;
         Trakt.scrobble(action, getIntent().getStringExtra("imdb"), episode, percent);
         if (action.equals("stop") && percent >= 80 && episode != null) {   // an anime episode counts on the anime lists too
-            WebActivity page = WebActivity.active;
+            WebActivity page = browserPage();
             AnimeSync.watched(seriesInfo != null ? seriesInfo : page != null ? page.show : null, episode[0], episode[1]);
         }
     }

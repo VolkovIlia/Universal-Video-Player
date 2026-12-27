@@ -4,6 +4,7 @@ import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
+import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -90,7 +91,7 @@ final class ChannelDetail {
             if (value == null || !"VIDEO".equals(value.optString("itemType"))) continue;
             String url = trusted(value.optString("pageUrl"), entry);
             String title = label(value, "title", 300);
-            if (url != null && !url.equals(page) && !title.isEmpty()) {
+            if (url != null && !samePage(url, page) && !title.isEmpty()) {
                 related.putIfAbsent(url, new Related(title, url, http(value.optString("posterUrl"))));
             }
         }
@@ -100,6 +101,21 @@ final class ChannelDetail {
     static String trusted(String url, String entry) {
         String key = http(url);
         return key != null && ChannelData.sameSite(key, entry) ? key : null;
+    }
+
+    /** The same page even when one address carries a filter query and the other names only its path. */
+    private static boolean samePage(String left, String right) {
+        if (left.equals(right)) return true;
+        try {
+            URI a = URI.create(left), b = URI.create(right);
+            if (!java.util.Objects.equals(a.getScheme(), b.getScheme()) ||
+                !java.util.Objects.equals(a.getRawAuthority(), b.getRawAuthority()) ||
+                !java.util.Objects.equals(a.getRawPath(), b.getRawPath())) return false;
+            String x = a.getRawQuery(), y = b.getRawQuery();
+            return x == null || x.isEmpty() || y == null || y.isEmpty();
+        } catch (IllegalArgumentException ignored) {
+            return false;
+        }
     }
 
     static String trustedAction(String url, String entry) {

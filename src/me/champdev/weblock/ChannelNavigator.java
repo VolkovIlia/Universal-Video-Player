@@ -13,7 +13,7 @@ final class ChannelNavigator {
 
     private static final long SETTLE_MS = 180;
     private static final long WORKER_POLL_MS = 120;
-    private static final String TIMEOUT = "Сайт не подтвердил новые результаты";
+    private static final int MAX_EMPTY_RESCANS = 3;
     private final ChannelFeed feed = new ChannelFeed();
     private final WebView web;
     private final ChannelScripts scripts;
@@ -24,7 +24,8 @@ final class ChannelNavigator {
     private Transaction transaction;
     private ChannelRoute route, replay;
     private ChannelRoute.Step afterReplay;
-    private int replayAt;
+    private int replayAt, emptyRescans;
+    private Runnable rescan;
 
     private static final class Transaction {
         final ChannelFeed.Work work;
@@ -61,11 +62,13 @@ final class ChannelNavigator {
         route = new ChannelRoute(url, knownOrigin);
         replay = null;
         afterReplay = null;
+        emptyRescans = 0;
+        cancelRescan();
         structure = null;
         web.stopLoading();
         ChannelFeed.Work work = feed.start();
         ChannelCache.Entry cached = ChannelCache.load(url);
-        if (cached == null) listener.onLoading("Открываю сайт…");
+        if (cached == null) listener.onLoading(App.t(R.string.channel_loading_site));
         else listener.onChannel(cached.scan, cached.structure, false);
         launch(work, url, null, null);
     }
@@ -73,6 +76,8 @@ final class ChannelNavigator {
     ChannelRoute snapshot() { return route == null ? null : route.snapshot(); }
 
     void restore(ChannelRoute saved) {
+        emptyRescans = 0;
+        cancelRescan();
         resume(saved, null);
     }
 
@@ -89,8 +94,37 @@ final class ChannelNavigator {
 
     void stop() {
         if (transaction != null) cancelWatchdog(transaction);
+        cancelRescan();
         feed.reset();
         transaction = null;
+    }
+
+    private void cancelRescan() {
+        if (rescan != null) { web.removeCallbacks(rescan); rescan = null; }
+    }
+
+    /** A page whose cards are drawn after load: read the same document again shortly instead of showing an empty channel. */
+    private void scheduleRescan(Transaction tx, ChannelData.Scan slice) {
+        if (tx.work.append || replay != null || slice.preview || !slice.items.isEmpty()) return;
+        if (emptyRescans >= MAX_EMPTY_RESCANS || address == null) return;
+        cancelRescan();
+        final String expected = address;
+        final long delay = emptyRescans == 0 ? 900 : 1600;
+        rescan = () -> {
+            rescan = null;
+            if (address == null || !same(expected, address)) return;
+            if (feed.state() == ChannelFeed.State.LOADING) return;
+            if (transaction != null) cancelWatchdog(transaction);
+            emptyRescans++;
+            ChannelFeed.Work work = feed.start();
+            Transaction next = new Transaction(work, null, null, null);
+            transaction = next;
+            next.watchdog = () -> timeout(next);
+            next.confirmed = web.getUrl();
+            beginReading(next);
+            shape(next);
+        };
+        web.postDelayed(rescan, delay);
     }
 
     void retry() {
@@ -105,21 +139,24 @@ final class ChannelNavigator {
     void search(String query, String fallback) {
         if (structure == null || structure.search == null) { listener.onChannelError(fallback); return; }
         String value = query == null ? "" : query.trim();
-        if (value.isEmpty()) { listener.onChannelError("Введите запрос"); return; }
+        if (value.isEmpty()) { listener.onChannelError(App.t(R.string.channel_search_empty)); return; }
         operation(structure.search, value);
     }
 
     void operation(ChannelData.Operation action, String input) {
         if (action == null) return;
         if (action.url != null) { open(action.url, origin); return; }
+        cancelRescan();
+        emptyRescans = 0;
         if (transaction != null && current(transaction) && transaction.work.append && route != null) {
-            listener.onLoading("Открываю поиск на сайте…");
+            listener.onLoading(App.t(R.string.channel_loading_search));
             resume(route.snapshot(), new ChannelRoute.Step(address, null, null, action, input, null));
             return;
         }
         if (route == null || !route.replayActions) route = new ChannelRoute(address, origin);
         ChannelFeed.Work work = feed.start();
-        listener.onLoading(action.kind == ChannelData.Kind.SEARCH ? "Ищу…" : "Применяю фильтр…");
+        listener.onLoading(App.t(action.kind == ChannelData.Kind.SEARCH
+            ? R.string.channel_loading_searching : R.string.channel_loading_filter));
         launch(work, null, action, input);
     }
 
@@ -132,7 +169,8 @@ final class ChannelNavigator {
         ChannelFeed.Work work = feed.more(manual);
         if (work == null) {
             if (feed.state() == ChannelFeed.State.ERROR && feed.error() != null) {
-                listener.onPaginationError(feed.error());
+                listener.onPaginationError("repeat".equals(feed.error())
+                    ? App.t(R.string.channel_page_repeat) : feed.error());
             }
             return;
         }
@@ -147,6 +185,7 @@ final class ChannelNavigator {
 
     private void launch(Transaction tx) {
         if (transaction != null) cancelWatchdog(transaction);
+        cancelRescan();
         transaction = tx;
         tx.watchdog = () -> timeout(tx);
         ChannelFeed.Work work = tx.work;
@@ -181,7 +220,16 @@ final class ChannelNavigator {
         Transaction tx = transaction;
         if (tx == null || !current(tx) || tx.reading) return;
         String from = tx.started != null ? tx.started : tx.destination != null ? tx.destination : address;
-        if (ChannelData.sameSite(from, url)) tx.redirected = url;
+        // A site may answer on a new address (gifts -> team, apex -> country mirror): the page we asked for moved.
+        boolean movedSite = tx.destination != null && tx.action == null;
+        if (!ChannelData.sameSite(from, url) && !movedSite) return;
+        tx.redirected = url;
+        adoptOrigin(url);
+    }
+
+    private void adoptOrigin(String url) {
+        String landed = SiteAddress.origin(url);
+        if (landed != null) origin = landed;
     }
 
     private static boolean landing(Transaction tx, String url) {
@@ -209,9 +257,16 @@ final class ChannelNavigator {
 
     void finished(String url) {
         Transaction tx = transaction;
-        if (tx == null || !current(tx) || tx.work.cursor != null || tx.reading || !landing(tx, url)) return;
+        if (tx == null || !current(tx) || tx.work.cursor != null || tx.reading) return;
+        if (!landing(tx, url)) {
+            // Redirects WebView follows without a URL callback (HTTP 302, meta refresh) still finish on the real page.
+            if (tx.destination == null || tx.action != null || tx.submitted || SiteAddress.normalize(url) == null) return;
+            tx.redirected = url;
+            tx.started = url;
+            adoptOrigin(url);
+        }
         if (tx.work.append && feed.visited(url)) {
-            fail(tx, "Сайт перенаправил на уже открытую страницу", null);
+            fail(tx, App.t(R.string.channel_page_repeat), null);
             return;
         }
         tx.confirmed = url;
@@ -227,7 +282,7 @@ final class ChannelNavigator {
 
     private void dispatch(Transaction tx) {
         String script = scripts.action(tx.action, tx.input);
-        if (script == null) { fail(tx, "Сайт не показал этот элемент управления", null); return; }
+        if (script == null) { fail(tx, App.t(R.string.channel_control_missing), null); return; }
         submit(tx, script);
     }
 
@@ -246,7 +301,7 @@ final class ChannelNavigator {
                 openSearch(tx, script);
             } else if (tx.work.append) {
                 unavailableAction(tx);
-            } else fail(tx, "Сайт изменил страницу; обновите канал", null);
+            } else fail(tx, App.t(R.string.channel_page_changed), null);
         });
     }
 
@@ -255,10 +310,10 @@ final class ChannelNavigator {
         ChannelData.Operation opener = new ChannelData.Operation(action.id, action.kind, action.opener, null,
             ChannelData.Interaction.CLICK, action.timeoutMs, action.label, null, null);
         String click = scripts.action(opener, null);
-        if (click == null) { fail(tx, "Поле поиска недоступно", null); return; }
+        if (click == null) { fail(tx, App.t(R.string.channel_search_unavailable), null); return; }
         web.evaluateJavascript(click, result -> {
             if (!current(tx) || tx.reading) return;
-            if (!found(result)) { fail(tx, "Поле поиска недоступно", null); return; }
+            if (!found(result)) { fail(tx, App.t(R.string.channel_search_unavailable), null); return; }
             tx.openerClicked = true;
             tx.timing.progress(now());
             submit(tx, script);
@@ -289,7 +344,7 @@ final class ChannelNavigator {
         String url = event.optString("url", web.getUrl());
         tx.mutation = event.optString("key");
         if (tx.work.append && !feed.markTransition(tx.work, url + "\n" + event.optString("key"))) {
-            fail(tx, "Сайт повторяет те же результаты", null);
+            fail(tx, App.t(R.string.channel_results_repeat), null);
             return true;
         }
         tx.confirmed = url;
@@ -311,7 +366,7 @@ final class ChannelNavigator {
         web.evaluateJavascript(scripts.structure(probeAllowed), output -> {
             if (!current(tx)) return;
             ChannelData.Result<ChannelData.Structure> parsed = ChannelData.parseStructure(JsonWire.unwrap(output));
-            if (!parsed.ok()) { fail(tx, "Не удалось прочитать управление сайтом", null); return; }
+            if (!parsed.ok()) { fail(tx, App.t(R.string.channel_parsing_structure_failed), null); return; }
             structure = parsed.value;
             tx.timing.progress(now());
             read(tx, null);
@@ -324,7 +379,7 @@ final class ChannelNavigator {
             if (!current(tx)) return;
             ChannelData.Result<ChannelData.Scan> parsed = ChannelData.parseScan(JsonWire.unwrap(output));
             if (!parsed.ok() || !same(tx.confirmed, parsed.value.documentUrl)) {
-                fail(tx, "Не удалось прочитать результаты сайта", null);
+                fail(tx, App.t(R.string.channel_parsing_results_failed), null);
                 return;
             }
             portion(tx, parsed.value);
@@ -332,7 +387,11 @@ final class ChannelNavigator {
     }
 
     private void portion(Transaction tx, ChannelData.Scan slice) {
-        if (slice.unavailable != null) { fail(tx, slice.unavailable, slice.documentUrl); return; }
+        if (slice.unavailable != null) {
+            String message = ChannelAccess.message(slice.unavailable);
+            fail(tx, message == null ? slice.unavailable : message, slice.documentUrl);
+            return;
+        }
         if (slice.progress > tx.scanProgress) {
             tx.scanProgress = slice.progress;
             tx.timing.progress(now());
@@ -365,7 +424,7 @@ final class ChannelNavigator {
     private void publish(Transaction tx, ChannelData.Scan slice) {
         boolean restored = replay != null;
         if (!listener.onChannel(slice, structure, tx.work.append || restored)) {
-            feed.fail(tx.work, "Не удалось сохранить каталог");
+            feed.fail(tx.work, App.t(R.string.channel_save_failed));
             cancelWatchdog(tx);
             return;
         }
@@ -373,13 +432,17 @@ final class ChannelNavigator {
         if (!feed.commit(tx.work, slice, next)) return;
         cancelWatchdog(tx);
         address = slice.documentUrl;
+        adoptOrigin(address);
         if (restored) {
             feed.rememberVisited(replay);
             replay = null;
         } else {
             route.confirm(address, tx.destination, tx.action, tx.input, tx.mutation);
         }
-        if (!tx.work.append && !restored) ChannelCache.save(slice, structure);
+        if (!tx.work.append && !restored) {
+            ChannelCache.save(slice, structure);
+            if (slice.items.isEmpty() && tx.destination != null && tx.action == null) scheduleRescan(tx, slice);
+        }
         if (!slice.errors.isEmpty()) listener.onPaginationError(slice.errors.get(0));
     }
 
@@ -413,7 +476,7 @@ final class ChannelNavigator {
     }
 
     private void changed(Transaction tx) {
-        String message = "Сайт изменился. Обновите результаты, чтобы продолжить.";
+        String message = App.t(R.string.channel_site_changed);
         if (!feed.fail(tx.work, message)) return;
         cancelWatchdog(tx);
         listener.onChannelError(message);
@@ -428,9 +491,61 @@ final class ChannelNavigator {
             unavailableAction(tx);
             return;
         }
-        String message = tx.reading ? "Разбор каталога остановился" :
-            tx.timing.phase() == ChannelTiming.Phase.PAGE ? "Сайт слишком долго не отвечает" : TIMEOUT;
+        String message = tx.reading ? App.t(R.string.channel_parse_stopped) :
+            tx.timing.phase() == ChannelTiming.Phase.PAGE ? App.t(R.string.channel_site_slow)
+                : App.t(R.string.channel_no_confirmed_results);
         fail(tx, message, null);
+    }
+
+    /** Some sites draw their search box and labels after the page finished loading; read the controls again. */
+    void recheckStructure() {
+        if (structure == null || navigating()) return;
+        final String document = web.getUrl();
+        if (document == null) return;
+        web.evaluateJavascript(scripts.structure(false), output -> {
+            if (navigating()) return;
+            ChannelData.Result<ChannelData.Structure> parsed = ChannelData.parseStructure(JsonWire.unwrap(output));
+            if (!parsed.ok() || !same(parsed.value.documentUrl, document) || !same(parsed.value.documentUrl, web.getUrl())) return;
+            ChannelData.Structure fresh = parsed.value;
+            if (shapeKey(fresh).equals(shapeKey(structure))) return;
+            structure = fresh;
+            listener.onStructure(fresh);
+        });
+    }
+
+    private boolean navigating() { return transaction != null && feed.current(transaction.work); }
+
+    private static String shapeKey(ChannelData.Structure shape) {
+        StringBuilder out = new StringBuilder();
+        opsKey(out, shape.categories);
+        opsKey(out, shape.tags);
+        opsKey(out, shape.filters);
+        out.append('|');
+        opKey(out, shape.search);
+        out.append('|');
+        opKey(out, shape.pagination);
+        return out.toString();
+    }
+
+    private static void opsKey(StringBuilder out, java.util.List<ChannelData.Operation> operations) {
+        for (ChannelData.Operation operation : operations) opKey(out, operation);
+        out.append(';');
+    }
+
+    private static void opKey(StringBuilder out, ChannelData.Operation operation) {
+        if (operation == null) { out.append('-'); return; }
+        out.append(operation.kind).append(':').append(operation.id).append(':').append(operation.label)
+            .append(':').append(operation.url).append(':').append(operation.value).append(':')
+            .append(operation.group).append(':').append(operation.control).append(':').append(operation.option)
+            .append(':').append(operation.active).append(':')
+            .append(operation.interaction).append(':').append(locatorKey(operation.locator)).append(':')
+            .append(locatorKey(operation.opener)).append(';');
+    }
+
+    private static String locatorKey(ChannelData.Locator locator) {
+        if (locator == null || locator.candidates.isEmpty()) return "";
+        ChannelData.Candidate candidate = locator.candidates.get(0);
+        return candidate.id + "|" + candidate.name + "|" + candidate.href + "|" + candidate.selector;
     }
 
     private void unavailableAction(Transaction tx) {
@@ -439,7 +554,7 @@ final class ChannelNavigator {
             if (!current(tx)) return;
             ChannelData.Result<ChannelData.Structure> parsed = ChannelData.parseStructure(JsonWire.unwrap(output));
             if (parsed.ok() && parsed.value.pagination == null) end(tx);
-            else fail(tx, TIMEOUT, null);
+            else fail(tx, App.t(R.string.channel_no_confirmed_results), null);
         });
     }
 

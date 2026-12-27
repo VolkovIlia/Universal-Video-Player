@@ -10,7 +10,7 @@ const empty = () => Array.from(document.querySelectorAll(emptySelector)).some(el
 const candidateFor = (scope, anchor, grids) => {
     if (!scope.contains(anchor) || anchor.closest(excluded) || !core.displayed(anchor)) return null;
     const candidate = core.cardCandidate(anchor, grids);
-    return candidate?.anchor === anchor ? candidate : null;
+    return candidate?.anchor === anchor && !candidate.secondary ? candidate : null;
 };
 function* anchors(node) {
     if (node.nodeType !== 1) return;

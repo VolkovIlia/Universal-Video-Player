@@ -198,14 +198,17 @@ const scanDetail = (options = {}) => {
     const pageUrl = core.canonical(location.href);
     const unavailable = core.accessBarrier();
     if (unavailable) return {pageUrl, unavailable};
-    const root = options.linkedResults ? document.body : core.relatedRoot();
+    const explicit = options.linkedResults ? document.body : core.relatedRoot();
+    const fallback = !options.linkedResults && !explicit;
+    const root = explicit || document.body;
     const related = root ? api.scan({scope: options.linkedResults ? 'listing' : 'related',
         cursor: options.cursor || null, limit: 12}) : {items: [], errors: []};
     if (related.errors.length) return {pageUrl, error: related.errors[0]};
     const result = {pageUrl, title: '', description: '', canSearch: false, links: [], related: [],
-        relatedAction: nextFor(root), relatedCursor: related.nextCursor || null,
+        relatedAction: options.linkedResults ? null : fallback ? nextFor(null) : nextFor(root),
+        relatedCursor: related.nextCursor || null,
         relatedMore: !!related.nextCursor, relatedProgress: related.progress || 0};
-    readMetadata(result, root, options.relatedOnly);
+    readMetadata(result, fallback ? null : root, options.relatedOnly);
     const cards = related.items.filter(item => item.itemType === 'VIDEO').map(item => ({
         title: item.title, pageUrl: item.pageUrl, posterUrl: item.posterUrl, itemType: 'VIDEO'}));
     if (!bounded(result, 'related', cards)) result.relatedMore = true;

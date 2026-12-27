@@ -65,9 +65,17 @@ final class ChannelData {
         final Locator locator, opener;
         final Interaction interaction;
         final long timeoutMs;
+        final String group, control, option;
+        final boolean active;
 
         Operation(String id, Kind kind, Locator locator, String url, Interaction interaction,
                   long timeoutMs, String label, Locator opener, String value) {
+            this(id, kind, locator, url, interaction, timeoutMs, label, opener, value, null, null, null, false);
+        }
+
+        Operation(String id, Kind kind, Locator locator, String url, Interaction interaction,
+                  long timeoutMs, String label, Locator opener, String value,
+                  String group, String control, String option, boolean active) {
             this.id = id;
             this.kind = kind;
             this.locator = locator;
@@ -77,6 +85,10 @@ final class ChannelData {
             this.label = label;
             this.opener = opener;
             this.value = value;
+            this.group = group;
+            this.control = control;
+            this.option = option;
+            this.active = active;
         }
     }
 
@@ -314,7 +326,9 @@ final class ChannelData {
         String value = json.has("value") && !json.isNull("value")
             ? trimmed(json.optString("value"), 500) : null;
         return new Operation(id, kind, target, url, interaction, timeout,
-            label == null ? id : label, null, value);
+            label == null ? id : label, null, value,
+            trimmed(text(json, "group"), 80), trimmed(text(json, "control"), 20),
+            trimmed(text(json, "option"), 120), json.optBoolean("active", false));
     }
 
     private static Locator locator(JSONObject json) {

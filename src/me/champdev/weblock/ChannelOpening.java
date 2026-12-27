@@ -1,21 +1,19 @@
 package me.champdev.weblock;
 
 import android.app.Activity;
-import android.graphics.drawable.GradientDrawable;
 import android.view.Gravity;
 import android.view.View;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
-import android.widget.ProgressBar;
 import android.widget.TextView;
 
-/** Full-screen busy layer that keeps the channel grid alive underneath (no image reload on return). */
+/** Full-screen busy layer with the app's own spinner, over the channel that stays alive underneath. */
 final class ChannelOpening {
     private ChannelOpening() { }
 
     static View create(Activity activity, String message) {
         FrameLayout layer = new FrameLayout(activity);
-        layer.setBackgroundColor(0xF20D0C12);
+        layer.setBackgroundColor(0xE60D0C12);
         layer.setFocusable(true);
         layer.setFocusableInTouchMode(true);
         layer.setClickable(true);
@@ -23,12 +21,9 @@ final class ChannelOpening {
         LinearLayout card = new LinearLayout(activity);
         card.setGravity(Gravity.CENTER_VERTICAL);
         card.setPadding(dp(activity, 20), dp(activity, 18), dp(activity, 20), dp(activity, 18));
-        GradientDrawable background = new GradientDrawable();
-        background.setColor(Home.CARD);
-        background.setCornerRadius(dp(activity, 14));
-        card.setBackground(background);
-        ProgressBar bar = new ProgressBar(activity);
-        card.addView(bar, new LinearLayout.LayoutParams(dp(activity, 30), dp(activity, 30)));
+        card.setBackground(Home.rounded(Home.CARD, dp(activity, 14)));
+        Home.Spinner spinner = new Home.Spinner(activity);
+        card.addView(spinner, new LinearLayout.LayoutParams(dp(activity, 30), dp(activity, 30)));
         TextView label = new TextView(activity);
         label.setText(message);
         label.setTextSize(16);

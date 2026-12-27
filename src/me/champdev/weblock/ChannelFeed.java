@@ -52,7 +52,7 @@ final class ChannelFeed {
         if (cursor != null) return begin(true, cursor, null);
         if (next != null && next.url != null && visited.contains(routeKey(next.url))) {
             state = State.ERROR;
-            error = "Сайт повторяет уже открытую страницу";
+            error = "repeat";
             return null;
         }
         return next == null ? null : begin(true, null, next);

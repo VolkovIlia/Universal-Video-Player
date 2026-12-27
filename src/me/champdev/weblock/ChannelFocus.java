@@ -21,6 +21,16 @@ final class ChannelFocus {
         });
     }
 
+    static void showKeyboard(Activity activity, View view) {
+        if (view == null) return;
+        view.requestFocus();
+        view.postDelayed(() -> {
+            InputMethodManager input = (InputMethodManager) activity.getSystemService(
+                android.content.Context.INPUT_METHOD_SERVICE);
+            if (input != null) input.showSoftInput(view, 0);
+        }, 60);
+    }
+
     static void hideKeyboard(Activity activity, View view) {
         InputMethodManager input = (InputMethodManager) activity.getSystemService(
             android.content.Context.INPUT_METHOD_SERVICE);

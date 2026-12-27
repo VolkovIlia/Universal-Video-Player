@@ -47,7 +47,7 @@ final class SiteVideoReader {
         web.getSettings().setJavaScriptEnabled(true);
         web.getSettings().setDomStorageEnabled(true);
         web.getSettings().setMediaPlaybackRequiresUserGesture(true);
-        web.getSettings().setUserAgentString(web.getSettings().getUserAgentString().replace("; wv", "").replace(" Version/4.0", ""));
+        web.getSettings().setUserAgentString(ChannelWebView.mobileAgent(web));
         CookieManager.getInstance().setAcceptThirdPartyCookies(web, true);
         web.setWebViewClient(new Client());
         root = (FrameLayout) host.controls.getParent();

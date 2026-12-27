@@ -111,6 +111,9 @@ public class App extends Application {
 
     @Override public void onCreate() {
         super.onCreate();
+        if ((getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0) {
+            android.webkit.WebView.setWebContentsDebuggingEnabled(true);   // debug/test builds only: inspect channel WebViews
+        }
         app = this;
         prefs = getSharedPreferences("fmhyplay", MODE_PRIVATE);   // the name from before the rename: changing it would wipe everyone's settings
         // The 18+ app-open unlock (a 10 second Menu hold, 10 taps on the logo) ends when the app leaves the screen and at every cold start; the permanent one (10 taps
