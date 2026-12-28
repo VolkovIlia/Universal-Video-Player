@@ -137,6 +137,29 @@ public class DownloadsTest {
             check("main sound, not the description", Downloads.Dash.pick(sounds, "https://x.test/m.mpd").audio.segs.get(0).url, "https://x.test/en1.m4s");
             check("the chosen language first", Downloads.Dash.pick(sounds, "https://x.test/m.mpd", "hi").audio.segs.get(0).url, "https://x.test/hi1.m4s");
         } catch (Exception e) { fails++; System.out.println("FAIL sounds: " + e); }
+        // the connection gate: a host that turns away extra connections makes a download step down and wait for a place
+        try {
+            Downloads.Item it = new Downloads.Item();
+            Downloads.Gate gate = new Downloads.Gate(it, 4);
+            Downloads.Failure failed = new Downloads.Failure();
+            gate.acquire(failed);
+            gate.acquire(failed);
+            gate.narrow();
+            gate.narrow();
+            check("two connections open", it.conns, 2);
+            java.util.concurrent.CountDownLatch entered = new java.util.concurrent.CountDownLatch(1), done = new java.util.concurrent.CountDownLatch(1);
+            Thread third = new Thread(() -> {
+                try { gate.acquire(failed); entered.countDown(); gate.release(); done.countDown(); }
+                catch (Exception e) { entered.countDown(); }
+            });
+            third.start();
+            check("a third part waits for a place", entered.await(250, java.util.concurrent.TimeUnit.MILLISECONDS), false);
+            gate.release();
+            check("the third part runs once a place frees", done.await(2, java.util.concurrent.TimeUnit.SECONDS), true);
+            gate.release();
+            third.join(1000);
+            check("all connections closed", it.conns, 0);
+        } catch (Exception e) { fails++; System.out.println("FAIL gate: " + e); }
         System.out.println(fails == 0 ? "all passed" : fails + " failed");
         if (fails > 0) System.exit(1);
     }
