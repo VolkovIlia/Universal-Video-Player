@@ -276,7 +276,7 @@ final class ChannelWebView {
         int ticket = detailTicket;
         if (captureQueued || !currentDetail(ticket)) return;
         captureQueued = true;
-        web.postDelayed(() -> {
+        App.main.postDelayed(() -> {
             if (ticket != detailTicket) return;
             captureQueued = false;
             captureVideo();
