@@ -106,6 +106,65 @@ final class Downloads {
         Refused(int res) { super("refused " + res); this.res = res; }
     }
 
+    /** An HTTP answer that is not the one a request needed: its code says whether trying again can help. */
+    static final class HttpStatus extends IOException {
+        final int code;
+        final long retryAfter;
+        HttpStatus(int code, long retryAfter, boolean rangeAsked) {
+            super("HTTP " + code + (code == 200 && rangeAsked ? " (the site does not allow ranges)" : ""));
+            this.code = code;
+            this.retryAfter = retryAfter;
+        }
+    }
+
+    /** A busy host (429, 5xx) or a slow one (408) can work on the next try; a missing or forbidden file will not. */
+    static boolean transientStatus(int code) {
+        return code == 408 || code == 425 || code == 429 || code == 500 || code == 502 || code == 503 || code == 504;
+    }
+
+    /** The first error one of a download's parts ran into: the others stop and the download says it. */
+    static final class Failure {
+        volatile Throwable error;
+    }
+
+    /**
+     * How many connections of one download are open at once: starts at the setting, and steps down when the host answers 429 or 503 (many
+     * video hosts allow only a couple of connections and turn the rest away). A waiting part takes the place of one that finishes.
+     */
+    static final class Gate {
+        private final Item it;
+        private int limit, active;
+        private boolean closed;
+
+        Gate(Item it, int limit) { this.it = it; this.limit = Math.max(1, limit); }
+
+        synchronized void acquire(Failure failed) throws Stopped {
+            while (active >= limit && !closed) {
+                if (it.stop || failed != null && failed.error != null) throw new Stopped();
+                try { wait(150); } catch (InterruptedException e) { throw new Stopped(); }
+            }
+            if (closed || it.stop || failed != null && failed.error != null) throw new Stopped();
+            active++;
+            it.conns = active;
+        }
+
+        synchronized void release() {
+            if (active > 0) active--;
+            it.conns = active;
+            notifyAll();
+        }
+
+        synchronized void narrow() {
+            if (limit > 1) limit--;
+            notifyAll();
+        }
+
+        synchronized void close() {
+            closed = true;
+            notifyAll();
+        }
+    }
+
     static final List<Item> items = new CopyOnWriteArrayList<>();
     static volatile int version;   // goes up whenever the list or a status changes, so the screen knows to redraw
     private static boolean loaded, ticking;
@@ -229,7 +288,11 @@ final class Downloads {
         look.url = url;
         look.headers = headers == null || headers.isEmpty() ? "{}" : headers;
         try {
-            String text = fetchText(look, url);
+            String text = playlistText(look, url);
+            if (text == null) {   // a plain video file under an unknown extension (".vid", no extension): no need to read its bytes as text
+                p.ext = look.ext.isEmpty() ? "mp4" : look.ext;
+                return p;
+            }
             if (dash || text.contains("<MPD")) {
                 p.ext = "mp4";
                 Dash.Pick d = Dash.pick(text, url, audioLang());
@@ -391,99 +454,112 @@ final class Downloads {
     // ---- A plain file: parallel byte ranges ----
 
     private static void probe(Item it) throws IOException {
-        HttpURLConnection c = connect(it, it.url, 0, -1);   // "Range: bytes=0-": a server that knows ranges answers 206 with the whole size
-        try {
-            int code = c.getResponseCode();
-            long len = -1;
-            boolean ranges = false;
-            if (code == 206) {
-                len = rangeTotal(c);
-                ranges = len > 0;
-            } else if (code == 200) {
-                len = c.getContentLengthLong();
-            } else {
-                throw new IOException("HTTP " + code);
+        retry(it, () -> {
+            HttpURLConnection c = connect(it, it.url, 0, -1);   // "Range: bytes=0-": a server that knows ranges answers 206 with the whole size
+            try {
+                int code = c.getResponseCode();
+                if (code != 206 && code != 200) throw new HttpStatus(code, retryAfter(c), false);
+                long len = code == 206 ? rangeTotal(c) : c.getContentLengthLong();
+                boolean ranges = code == 206 && len > 0;
+                Matcher m = Pattern.compile("\\.(mp4|mkv|webm|flv|avi|mov|m4v)$").matcher(Sniffer.path(it.url).toLowerCase(Locale.ROOT));
+                String ext = m.find() ? m.group(1) : extForType(c.getContentType());
+                it.ext = !ext.isEmpty() ? ext : it.ext.isEmpty() ? "mp4" : it.ext;
+                it.total = Math.max(len, 0);
+                int n = ranges && len > 4L << 20 ? (int) Math.min(connections(), len >> 20) : 1;
+                it.from = new long[n];
+                it.pos = new long[n];
+                it.to = new long[n];
+                for (int i = 0; i < n; i++) {
+                    it.from[i] = it.pos[i] = len / n * i;
+                    it.to[i] = n == 1 && !ranges ? -1 : i == n - 1 ? len - 1 : len / n * (i + 1) - 1;
+                }
+            } finally {
+                c.disconnect();
             }
-            Matcher m = Pattern.compile("\\.(mp4|mkv|webm|flv|avi|mov|m4v)$").matcher(Sniffer.path(it.url).toLowerCase(Locale.ROOT));
-            it.ext = m.find() ? m.group(1) : "mp4";
-            it.total = Math.max(len, 0);
-            int n = ranges && len > 4L << 20 ? (int) Math.min(connections(), len >> 20) : 1;
-            it.from = new long[n];
-            it.pos = new long[n];
-            it.to = new long[n];
-            for (int i = 0; i < n; i++) {
-                it.from[i] = it.pos[i] = len / n * i;
-                it.to[i] = n == 1 && !ranges ? -1 : i == n - 1 ? len - 1 : len / n * (i + 1) - 1;
-            }
-        } finally {
-            c.disconnect();
-        }
+            return null;
+        });
     }
 
     private static void file(Item it) throws Exception {
         if (it.pos.length == 0) probe(it);
         Sink sink = Sink.open(it);
+        Gate gate = new Gate(it, it.pos.length);
         try {
             int n = it.pos.length;
             Thread[] workers = new Thread[n];
-            Throwable[] failed = new Throwable[1];
+            Failure failed = new Failure();
             it.conns = 0;
             for (int p = 0; p < n; p++) {
                 if (it.to[p] >= 0 && it.pos[p] > it.to[p]) continue;   // this part is already complete
                 final int part = p;
-                it.conns++;
                 workers[p] = new Thread(() -> {
                     try {
-                        part(it, sink, part, failed);
+                        part(it, sink, part, failed, gate);
                     } catch (Throwable e) {
-                        synchronized (failed) { if (failed[0] == null) failed[0] = e; }
+                        if (failed.error == null) failed.error = e;
+                        gate.close();
                     }
-                    it.conns--;
                 }, "download-" + it.id + "-" + p);
                 workers[p].start();
             }
             for (Thread w : workers) if (w != null) w.join();
             if (it.stop) throw new Stopped();
-            if (failed[0] != null) throw failed[0] instanceof Exception ? (Exception) failed[0] : new IOException(failed[0]);
+            if (failed.error != null) throw failed.error instanceof Exception ? (Exception) failed.error : new IOException(failed.error);
             sink.finish();
         } finally {
+            gate.close();
             sink.close();
         }
     }
 
-    private static void part(Item it, Sink sink, int p, Throwable[] failed) throws IOException {
+    private static void part(Item it, Sink sink, int p, Failure failed, Gate gate) throws IOException {
         byte[] buf = new byte[64 * 1024];
         int tries = 0;
+        long failingSince = 0;
         while (true) {
-            if (it.stop || failed[0] != null) throw new Stopped();
+            if (it.stop || failed.error != null) throw new Stopped();
             long from = it.pos[p], to = it.to[p];
             if (to >= 0 && from > to) return;
             boolean ranged = from > 0 || it.pos.length > 1;
+            long delay = 0;
+            IOException last;
             HttpURLConnection c = null;
+            gate.acquire(failed);
             try {
                 c = connect(it, it.url, ranged ? from : -1, to);
                 int code = c.getResponseCode();
-                if (ranged ? code != 206 : code != 200 && code != 206) throw new IOException("HTTP " + code + (ranged ? " (the site does not allow ranges)" : ""));
+                if (ranged ? code != 206 : code != 200 && code != 206) throw new HttpStatus(code, retryAfter(c), ranged);
                 InputStream in = c.getInputStream();
                 int r;
                 while ((r = in.read(buf)) > 0) {
-                    if (it.stop || failed[0] != null) throw new Stopped();
+                    if (it.stop || failed.error != null) throw new Stopped();
                     int len = to >= 0 ? (int) Math.min(r, to - it.pos[p] + 1) : r;   // never past this part's end
                     if (len <= 0) break;
                     Sink.write(sink.ch, ByteBuffer.wrap(buf, 0, len), it.pos[p]);
                     it.pos[p] += len;
+                    failingSince = 0;
                 }
                 if (to < 0) { it.to[p] = it.pos[p] - 1; it.total = it.pos[p]; return; }   // no size given: the end of the stream is the end
                 if (it.pos[p] > to) return;
-                throw new IOException("the connection closed early");
+                last = new IOException("the connection closed early");
             } catch (Stopped e) {
                 throw e;
+            } catch (HttpStatus e) {
+                if (!transientStatus(e.code)) throw e;
+                if (e.code == 429 || e.code == 503) gate.narrow();   // the host allows fewer connections than the setting asks for
+                last = e;
+                delay = backoff(++tries, e.retryAfter, true);
             } catch (IOException e) {
-                if (++tries > 6) throw e;
-                nap(800L * tries, it);
+                last = e;
+                delay = backoff(++tries, 0, false);
             } finally {
                 if (c != null) c.disconnect();
+                gate.release();
             }
+            long now = SystemClock.elapsedRealtime();
+            if (failingSince == 0) failingSince = now;
+            if (now - failingSince > RETRY_WINDOW) throw last;
+            nap(delay, it, failed);
         }
     }
 
@@ -497,7 +573,8 @@ final class Downloads {
     }
 
     private static void hls(Item it) throws Exception {
-        String text = fetchText(it, it.url);
+        String text = playlistText(it, it.url);
+        if (text == null) { it.kind = "file"; file(it); return; }   // a plain file, not a playlist: its bytes were not read as text
         if (text.contains("<MPD")) { it.kind = "dash"; dash(it, text); return; }   // a DASH manifest after all
         if (!text.startsWith("#EXTM3U")) { it.kind = "file"; file(it); return; }   // not a playlist after all: a plain file
         String base = it.url, audioUrl = null;
@@ -542,27 +619,20 @@ final class Downloads {
         t.whole = false;
     }
 
-    /** The size of a file, asked for as its first byte (the answer carries it); tried again on a failure like any other request. */
+    /** The size of a file, asked for as its first byte (the answer carries it); tried again while the host is busy or the link drops. */
     private static long size(Item it, String url) throws IOException {
-        IOException last = null;
-        for (int attempt = 0; attempt < 5; attempt++) {
-            if (it.stop) throw new Stopped();
-            HttpURLConnection c = null;
+        return retry(it, () -> {
+            HttpURLConnection c = connect(it, url, 0, 0);
             try {
-                c = connect(it, url, 0, 0);
-                long total = c.getResponseCode() == 206 ? rangeTotal(c) : -1;
-                if (total < 0) throw new IOException("HTTP " + c.getResponseCode() + " (the site does not allow ranges)");
+                int code = c.getResponseCode();
+                if (code != 206) throw new HttpStatus(code, retryAfter(c), true);
+                long total = rangeTotal(c);
+                if (total < 0) throw new IOException("HTTP 206 (the site does not allow ranges)");
                 return total;
-            } catch (Stopped e) {
-                throw e;
-            } catch (IOException e) {
-                last = e;
-                nap(600L * (attempt + 1), it);
             } finally {
-                if (c != null) c.disconnect();
+                c.disconnect();
             }
-        }
-        throw last;
+        });
     }
 
     /** The whole size a 206 answer carries ("Content-Range: bytes 0-0/12345"); -1 when it does not say. */
@@ -1457,20 +1527,79 @@ final class Downloads {
         throw new IOException("too many redirects");
     }
 
-    static String fetchText(Item it, String url) throws IOException {
-        HttpURLConnection c = connect(it, url, -1, -1);
-        try {
-            if (c.getResponseCode() != 200) throw new IOException("HTTP " + c.getResponseCode());
-            ByteArrayOutputStream out = new ByteArrayOutputStream();
-            byte[] b = new byte[16384];
-            int n;
-            try (InputStream in = c.getInputStream()) {
-                while ((n = in.read(b)) > 0 && out.size() < (4 << 20)) out.write(b, 0, n);
-            }
-            return out.toString("UTF-8").replace("﻿", "").trim();
-        } finally {
-            c.disconnect();
+    /** A file extension for a Content-Type; "" when it is not a kind of video this app names. */
+    private static String extForType(String type) {
+        if (type == null) return "";
+        String t = type.toLowerCase(Locale.ROOT);
+        int semi = t.indexOf(';');
+        if (semi >= 0) t = t.substring(0, semi).trim();
+        switch (t) {
+            case "video/mp4": return "mp4";
+            case "video/webm": return "webm";
+            case "video/x-matroska": return "mkv";
+            case "video/quicktime": return "mov";
+            case "video/x-flv": return "flv";
+            case "video/x-msvideo": return "avi";
+            case "video/mp2t": return "ts";
+            default: return "";
         }
+    }
+
+    /**
+     * The whole text of a playlist (HLS or DASH), or null when the address is a plain video file (its content type or first bytes say so):
+     * a movie with an odd extension (".vid") is not read into memory as text.
+     */
+    private static String playlistText(Item it, String url) throws IOException {
+        return retry(it, () -> {
+            HttpURLConnection c = connect(it, url, -1, -1);
+            try {
+                int code = c.getResponseCode();
+                if (code != 200) throw new HttpStatus(code, retryAfter(c), false);
+                String ext = extForType(c.getContentType());
+                if (!ext.isEmpty()) {
+                    if (it.ext == null || it.ext.isEmpty()) it.ext = ext;
+                    return null;
+                }
+                ByteArrayOutputStream out = new ByteArrayOutputStream(1 << 16);
+                byte[] b = new byte[16384];
+                boolean first = true;
+                int n;
+                try (InputStream in = c.getInputStream()) {
+                    while ((n = in.read(b)) > 0) {
+                        if (it.stop) throw new Stopped();
+                        out.write(b, 0, n);
+                        if (first) {
+                            first = false;
+                            String start = out.toString("UTF-8").replace("\uFEFF", "").trim();
+                            if (!start.startsWith("#EXTM3U") && !start.contains("<MPD")) return null;
+                        }
+                        if (out.size() >= 4 << 20) break;
+                    }
+                }
+                return out.toString("UTF-8").replace("\uFEFF", "").trim();
+            } finally {
+                c.disconnect();
+            }
+        });
+    }
+
+    static String fetchText(Item it, String url) throws IOException {
+        return retry(it, () -> {
+            HttpURLConnection c = connect(it, url, -1, -1);
+            try {
+                int code = c.getResponseCode();
+                if (code != 200) throw new HttpStatus(code, retryAfter(c), false);
+                ByteArrayOutputStream out = new ByteArrayOutputStream();
+                byte[] b = new byte[16384];
+                int n;
+                try (InputStream in = c.getInputStream()) {
+                    while ((n = in.read(b)) > 0 && out.size() < (4 << 20)) out.write(b, 0, n);
+                }
+                return out.toString("UTF-8").replace("\uFEFF", "").trim();
+            } finally {
+                c.disconnect();
+            }
+        });
     }
 
     /** A whole small resource (a segment, a key), tried again a few times. */
@@ -1480,15 +1609,12 @@ final class Downloads {
 
     /** A whole resource, or `len` bytes of it from `from`: a piece of an HLS or DASH stream that is a range of a bigger file. */
     static byte[] get(Item it, String url, long from, long len) throws IOException {
-        IOException last = null;
-        for (int attempt = 0; attempt < 5; attempt++) {
-            if (it.stop) throw new Stopped();
-            HttpURLConnection c = null;
+        return retry(it, () -> {
+            HttpURLConnection c = connect(it, url, from, from >= 0 ? from + len - 1 : -1);
             try {
-                c = connect(it, url, from, from >= 0 ? from + len - 1 : -1);
                 int code = c.getResponseCode();
                 if (from >= 0 ? code != 206 : code != 200 && code != 206)   // a server that ignores the range sends the whole file: not read into memory
-                    throw new IOException("HTTP " + code + (from >= 0 ? " (the site does not allow ranges)" : ""));
+                    throw new HttpStatus(code, retryAfter(c), from >= 0);
                 long size = from >= 0 ? len : c.getContentLengthLong();   // sized up front: a growing buffer doubles and copies, twice the memory of the piece
                 ByteArrayOutputStream out = new ByteArrayOutputStream(size > 0 && size < (64 << 20) ? (int) size : 1 << 16);
                 byte[] b = new byte[65536];
@@ -1500,21 +1626,77 @@ final class Downloads {
                     }
                 }
                 return out.toByteArray();
+            } finally {
+                c.disconnect();
+            }
+        });
+    }
+
+    /** A download keeps trying a failing host for this long before it stops and says why; a pause stops it at once. */
+    static final long RETRY_WINDOW = 120_000;
+
+    /** One request that may be tried again. */
+    interface Call<T> { T run() throws IOException; }
+
+    /**
+     * Runs a request again while the host is busy (429, 5xx) or the link drops, for up to RETRY_WINDOW; a definite refusal (404) is passed
+     * on at once. A pause stops it in the middle of a wait.
+     */
+    static <T> T retry(Item it, Call<T> call) throws IOException {
+        IOException last = null;
+        long failingSince = 0;
+        for (int tries = 0; ; ) {
+            if (it.stop) throw new Stopped();
+            long delay;
+            try {
+                return call.run();
             } catch (Stopped e) {
                 throw e;
+            } catch (HttpStatus e) {
+                if (!transientStatus(e.code)) throw e;
+                last = e;
+                delay = backoff(++tries, e.retryAfter, e.code == 429 || e.code == 503);
             } catch (IOException e) {
                 last = e;
-                nap(600L * (attempt + 1), it);
-            } finally {
-                if (c != null) c.disconnect();
+                delay = backoff(++tries, 0, false);
             }
+            long now = SystemClock.elapsedRealtime();
+            if (failingSince == 0) failingSince = now;
+            if (now - failingSince > RETRY_WINDOW) throw last;
+            nap(delay, it);
         }
-        throw last;
+    }
+
+    /** Waits to read a Retry-After header: seconds or an HTTP date, kept to a minute so a download does not sit still for long. */
+    private static long retryAfter(HttpURLConnection c) {
+        String v = c.getHeaderField("Retry-After");
+        if (v == null) return 0;
+        v = v.trim();
+        try {
+            return Math.max(0, Math.min(60, Long.parseLong(v))) * 1000L;
+        } catch (NumberFormatException ignored) { }
+        try {
+            long s = java.time.Duration.between(java.time.Instant.now(),
+                java.time.ZonedDateTime.parse(v, java.time.format.DateTimeFormatter.RFC_1123_DATE_TIME).toInstant()).getSeconds();
+            return Math.max(0, Math.min(60, s)) * 1000L;
+        } catch (RuntimeException ignored) {
+            return 0;
+        }
+    }
+
+    /** The wait before another try: grows with each failure; a busy host (429/503) is given a little more room than a dropped link. */
+    private static long backoff(int tries, long retryAfter, boolean busy) {
+        long ms = Math.min(15_000L, (busy ? 1000L : 500L) << Math.min(5, Math.max(0, tries - 1)));
+        return Math.max(ms, retryAfter);
     }
 
     private static void nap(long ms, Item it) throws Stopped {
+        nap(ms, it, null);
+    }
+
+    private static void nap(long ms, Item it, Failure failed) throws Stopped {
         for (long t = 0; t < ms; t += 100) {
-            if (it.stop) throw new Stopped();
+            if (it.stop || failed != null && failed.error != null) throw new Stopped();
             try { Thread.sleep(100); } catch (InterruptedException e) { throw new Stopped(); }
         }
     }
