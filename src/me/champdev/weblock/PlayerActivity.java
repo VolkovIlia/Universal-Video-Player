@@ -2572,7 +2572,7 @@ public class PlayerActivity extends Activity {
         if (android.os.Build.VERSION.SDK_INT >= 33 && !App.tv && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED)
             requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS}, 77);   // so the progress shows in the notification shade
         Downloads.Item it = Downloads.enqueue(streamUrl, getIntent().getStringExtra("headers"), base,
-            streamMime != null && streamMime.contains("dash"), plan);
+            streamMime != null && streamMime.contains("dash"), plan, getIntent().getStringExtra("pageUrl"));
         say(App.t(R.string.dl_added, it.name + "." + it.ext));
     }
 

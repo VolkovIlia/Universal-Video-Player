@@ -62,6 +62,7 @@ final class Downloads {
 
     static final class Item {
         String id, name, url, headers = "{}", kind = "", status = "queued", error = "", ext = "", out = "", path = "";   // path: where the file is, to show
+        String page = "";                    // the page the stream came from: read again for a fresh link when a signed one expires
         long total, done, created;           // total: bytes (an estimate for HLS)
         int segs, segDone;                   // HLS: segments in all / written
         int asegs, aSegDone;                 // HLS with a separate audio playlist: its segments in all / written
@@ -206,6 +207,7 @@ final class Downloads {
                     it.name = o.getString("name");
                     it.url = o.getString("url");
                     it.headers = o.optString("headers", "{}");
+                    it.page = o.optString("page");
                     it.kind = o.optString("kind");
                     it.status = o.optString("status");
                     it.error = o.optString("error");
@@ -254,7 +256,7 @@ final class Downloads {
         JSONArray a = new JSONArray();
         try {
             for (Item it : items) {
-                a.put(new JSONObject().put("id", it.id).put("name", it.name).put("url", it.url).put("headers", it.headers).put("kind", it.kind)
+                a.put(new JSONObject().put("id", it.id).put("name", it.name).put("url", it.url).put("headers", it.headers).put("page", it.page).put("kind", it.kind)
                     .put("status", it.status).put("error", it.error).put("ext", it.ext).put("out", it.out).put("path", it.path).put("total", it.total).put("done", it.done)
                     .put("created", it.created).put("segs", it.segs).put("segDone", it.segDone).put("asegs", it.asegs).put("aSegDone", it.aSegDone).put("aDone", it.aDone)
                     .put("from", array(it.from)).put("pos", array(it.pos)).put("to", array(it.to))
@@ -333,7 +335,7 @@ final class Downloads {
     }
 
     /** Adds the stream to the list and starts it (or queues it behind the ones running). `headers` is the player's JSON of request headers. */
-    static Item enqueue(String url, String headers, String name, boolean dash, Plan plan) {
+    static Item enqueue(String url, String headers, String name, boolean dash, Plan plan, String page) {
         list();
         Item it = new Item();
         it.id = Long.toString(System.nanoTime(), 36);
@@ -341,6 +343,7 @@ final class Downloads {
         it.ext = plan.ext;
         it.url = url;
         it.headers = headers == null || headers.isEmpty() ? "{}" : headers;
+        it.page = page == null ? "" : page;
         it.created = System.currentTimeMillis();
         it.kind = dash ? "dash" : Sniffer.path(url).toLowerCase(Locale.ROOT).matches(".*\\.(mp4|mkv|webm|flv|avi|mov|m4v)") ? "file" : "hls";
         items.add(0, it);
@@ -427,14 +430,19 @@ final class Downloads {
 
     private static void run(Item it) {
         try {
-            boolean conv = it.kind.equals("convert");
-            if (conv) convert(it);
-            else if (it.kind.equals("dash")) dash(it, fetchText(it, it.url));
-            else if (it.kind.equals("hls")) hls(it);
-            else file(it);
+            for (int refreshes = 0; ; ) {
+                try {
+                    transfer(it);
+                    break;
+                } catch (Exception e) {
+                    if (it.stop) throw new Stopped();
+                    if (refreshes < 2 && expiredLink(e) && refreshLink(it)) { refreshes++; continue; }
+                    throw e;
+                }
+            }
             it.status = "done";
             it.error = "";
-            if (!conv || it.ext.equals("mp4")) DownloadService.finished(it.name);   // Make seekable that kept the .ts: nothing new was finished
+            if (!it.kind.equals("convert") || it.ext.equals("mp4")) DownloadService.finished(it.name);   // Make seekable that kept the .ts: nothing new was finished
         } catch (Stopped e) {
             if (items.contains(it)) it.status = "paused";
         } catch (Exception e) {
@@ -449,6 +457,54 @@ final class Downloads {
             ui.post(Downloads::pump);
             ui.postDelayed(DownloadService::stopIfIdle, 500);
         }
+    }
+
+    private static void transfer(Item it) throws Exception {
+        if (it.kind.equals("convert")) convert(it);
+        else if (it.kind.equals("dash")) dash(it, fetchText(it, it.url));
+        else if (it.kind.equals("hls")) hls(it);
+        else file(it);
+    }
+
+    /** A link made for a short time (a signed URL) says 401/403/404/410 once it expires; the page can hand out a new one. */
+    private static boolean expiredLink(Throwable e) {
+        for (Throwable c = e; c != null; c = c.getCause()) {
+            if (c instanceof HttpStatus) {
+                int code = ((HttpStatus) c).code;
+                return code == 401 || code == 403 || code == 404 || code == 410;
+            }
+        }
+        return false;
+    }
+
+    /** The page the stream came from: saved with the download, or the Referer the player asked the stream with. */
+    private static String pageOf(Item it) {
+        if (it.page != null && it.page.startsWith("http")) return it.page;
+        try {
+            JSONObject h = new JSONObject(it.headers);
+            String r = h.optString("Referer", h.optString("referer", ""));
+            if (r.startsWith("http")) return r;
+        } catch (JSONException ignored) { }
+        return null;
+    }
+
+    /** Reads the video's page again in a hidden WebView for a fresh signed link; false when the page gives none or the same one. */
+    private static boolean refreshLink(Item it) {
+        String page = pageOf(it);
+        if (page == null) return false;
+        Log.i(TAG, "link expired, refreshing from " + page);
+        LinkResolver.Found found = LinkResolver.resolve(page, () -> it.stop);
+        if (found == null || it.stop || found.url == null || found.url.equals(it.url)) {
+            Log.w(TAG, "no fresh link for " + page);
+            return false;
+        }
+        it.url = found.url;
+        if (found.headers != null && !found.headers.isEmpty() && !found.headers.equals("{}")) it.headers = found.headers;
+        it.page = page;
+        save();
+        version++;
+        Log.i(TAG, "fresh link for " + it.name);
+        return true;
     }
 
     // ---- A plain file: parallel byte ranges ----
